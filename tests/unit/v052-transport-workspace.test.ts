@@ -251,7 +251,7 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     async () => {
       const dir = path.join(repoDir, "pilot");
       fs.mkdirSync(dir);
-      vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([{ index: 0, error: 5 }]);
+      vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([{ index: 0, error: 5, access: "WRITE_DAC" }]);
       fs.writeFileSync(path.join(dir, "result.txt"), "keep");
       await expect(
         manager.handleSwarmTool(coordCaller, {
@@ -691,6 +691,111 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     for (const fpsJargon of ["reticle", "hand/weapon seams", "slope collisions", "pre-lock"]) {
       expect(verifierHeader).not.toContain(fpsJargon);
     }
+  });
+
+  it.runIf(process.platform === "win32")(
+    "checks nested patch destinations even when another lease names a root file",
+    async () => {
+      const probe = vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([]);
+      const dir = path.join(repoDir, "evidence", "rtl");
+      await manager.handleSwarmTool(coordCaller, {
+        action: "add",
+        name: "rtl",
+        brief: "Mixed destinations",
+        owned_paths: ["README.md", "evidence/rtl/**"]
+      });
+      expect(probe).toHaveBeenCalledWith([repoDir, dir]);
+      expect(appServer.calls.find((c) => c.method === "thread/settings/update")?.params).toMatchObject({
+        sandboxPolicy: { writableRoots: [repoDir] }
+      });
+    }
+  );
+
+  it.runIf(process.platform === "win32")(
+    "checks patch creation separately from sandbox ACL refresh and lists every denied root",
+    async () => {
+      const dirs = ["rtl", "trace"].map((n) => path.join(repoDir, "evidence", n));
+      vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([
+        { index: 0, error: 5, access: "FILE_ADD_FILE" },
+        { index: 1, error: 5, access: "WRITE_DAC" }
+      ]);
+      await expect(
+        manager.handleSwarmTool(coordCaller, {
+          action: "add",
+          name: "pilot",
+          brief: "Test patch access",
+          owned_paths: ["evidence/rtl/**", "evidence/trace/**"]
+        })
+      ).rejects.toMatchObject({
+        code: "PERMISSION_DENIED",
+        message: expect.stringMatching(/apply_patch.*FILE_ADD_FILE.*WRITE_DAC/),
+        details: {
+          failures: [
+            { path: dirs[0], access: "FILE_ADD_FILE" },
+            { path: dirs[1], access: "WRITE_DAC" }
+          ]
+        }
+      });
+      expect(appServer.calls.some((c) => c.method === "thread/fork")).toBe(false);
+    }
+  );
+
+  it("reports shared-only changes once without calling them a worker violation", async () => {
+    const { swarm } = store.createSwarm({
+      swarmId: "ambiguous",
+      cwd: repoDir,
+      repoRoot: repoDir,
+      coordinatorModel: "offline"
+    });
+    const workers = ["rtl", "review"].map((name) =>
+      store.addMember({
+        swarmId: swarm.swarmId,
+        logicalName: name,
+        parentInstanceId: "coordinator#1",
+        threadId: "thread-" + name,
+        model: "offline",
+        sandboxMode: "workspace-write",
+        workspaceMode: "inherit",
+        workspacePath: repoDir,
+        ownedPaths: ["evidence/" + name + "/**"]
+      })
+    );
+    const alerts: string[] = [];
+    const ops = new WorkspaceOps(store, workspaces, async (_, msg) => {
+      alerts.push(msg);
+    });
+    const [a, b] = workers;
+    ops.recordDiff(a!.threadId!, "+++ b/coordinator.md\n");
+    await ops.auditTurn(a!);
+    workspaces.auditOutOfBounds = ["coordinator.md"];
+    await ops.auditTurn(b!);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain("coordinator.md");
+    expect(alerts[0]).not.toMatch(/blocker|Worker |@coordinator/);
+    ops.recordFileChange(swarm.swarmId, a!.instanceId, ["evidence/review/b.txt"]);
+    ops.recordDiff(a!.threadId!, "+++ b/another-shared.md\n");
+    await ops.auditTurn(a!);
+    const blockers = alerts.filter((x) => x.includes("[blocker]"));
+    expect(blockers).toHaveLength(1);
+    expect(blockers[0]).toContain("evidence/review/b.txt");
+    expect(blockers[0]).not.toContain("another-shared.md");
+    expect(alerts.some((s) => s.includes("another-shared.md"))).toBe(true);
+  });
+
+  it("explains directory patterns to workers when a file prefix is leased", () => {
+    const header = buildWorkerAssignmentHeader({
+      briefSeq: 1,
+      logicalName: "stats",
+      instanceId: "stats#1",
+      parentName: "coordinator",
+      workspaceMode: "inherit",
+      workspacePath: repoDir,
+      sandboxMode: "workspace-write",
+      ownedPaths: ["scripts/stats*"],
+      channels: ["main"]
+    });
+    expect(header).toContain("scripts/stats/**");
+    expect(header).toContain("not a directory lease");
   });
 
   it("separates per-worker recordFileChange from shared-tree recordDiff, exposes getLatestDiffsForSwarm, and caps OOB alerts at 10 paths", async () => {

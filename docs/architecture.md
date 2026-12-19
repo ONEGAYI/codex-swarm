@@ -92,6 +92,8 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 
 ## 5. Workspace Modes & Enforcement
 
+In a shared checkout, only completed per-thread file changes (including rename destinations) identify the author. Failed and declined patches are not writes. Diff and Git fallback paths outside known leases are reported once per team as unattributed changes, not worker blockers.
+
 | Mode | Creation | Isolation Mechanism | Integration / Teardown |
 | :--- | :--- | :--- | :--- |
 | `inherit` | Reuses repo `cwd` | Add-time `owned_paths` glob overlap check (`OWNED_PATHS_CONFLICT`), narrowed sandbox `writableRoots`, post-turn `fileChange` + `git diff` audit (`WorkspaceOps`) | Direct edits; coordinator or `verifier` validates integrated tree |

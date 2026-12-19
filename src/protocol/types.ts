@@ -83,11 +83,15 @@ type Turn = {
   error?: { codexErrorInfo?: unknown; message: string } | null;
 };
 
-type ThreadItem = { type: "fileChange"; changes: Array<{ path: string }> };
+type ThreadItem = {
+  type: "fileChange";
+  status: "inProgress" | "completed" | "failed" | "declined";
+  changes: Array<{ path: string; kind?: { type: "add" | "delete" | "update"; move_path?: string | null } }>;
+};
 
 export type ServerNotification =
   | { method: "turn/started" | "turn/completed"; params: { threadId: string; turn: Turn } }
-  | { method: "item/completed"; params: { threadId: string; item: ThreadItem } }
+  | { method: "item/completed"; params: { threadId: string; turnId?: string; item: ThreadItem } }
   | { method: "item/agentMessage/delta"; params: { threadId: string; turnId: string; delta: string } }
   | { method: "turn/diff/updated"; params: { threadId: string; turnId: string; diff: string } }
   | { method: "thread/compacted"; params: { threadId: string } };
