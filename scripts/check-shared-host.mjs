@@ -167,6 +167,12 @@ try {
       [expected]
     );
   }
+  assert.ok(resource.contents[0].text.includes("存储管理"));
+  const scan = await call(a, "swarm_storage");
+  assert.equal(scan.teams.length, 2);
+  assert.ok(scan.teams.every((t) => t.locked));
+  await assert.rejects(call(a, "swarm_storage", { id: first.swarm_id, scope: "all" }), /结束|运行/);
+  console.log("PASS: application storage view lists protected live teams, refuses cleanup");
   const members = (await status(a)).members;
   assert.equal(fs.realpathSync(members[0].workspace_path), fs.realpathSync(repo));
   if (plugin) {

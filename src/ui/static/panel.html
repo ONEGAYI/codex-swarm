@@ -131,11 +131,206 @@
     #notice:empty {
       display: none;
     }
+    #storage .flag {
+      margin-left: auto;
+    }
     mark {
       background: var(--soft);
       color: var(--accent);
       border-radius: 4px;
       padding: 0 2px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    header.storage-mode :is(h1, #summary, #state) {
+      display: none;
+    }
+    header.storage-mode #stamp {
+      margin-left: auto;
+    }
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.45;
+    }
+    button:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+    #storage {
+      padding: 16px 0 28px;
+      --sub: color-mix(in srgb, var(--ink) 4%, var(--paper));
+      --danger: light-dark(#aa342b, #ff998d);
+    }
+    #storage h2 {
+      font-size: 15px;
+      margin: 0;
+      font-weight: 630;
+      letter-spacing: -0.12px;
+    }
+    #storage p {
+      margin: 5px 0 10px;
+    }
+    #storage .row {
+      justify-content: space-between;
+    }
+    #storage .row small {
+      min-width: 0;
+    }
+    .total {
+      font-size: 26px;
+      letter-spacing: -1px;
+      font-weight: 620;
+      font-variant-numeric: tabular-nums;
+    }
+    .bar {
+      display: flex;
+      gap: 2px;
+      height: 8px;
+      border-radius: 5px;
+      overflow: hidden;
+      background: var(--sub);
+      margin: 8px 0 12px;
+    }
+    .bar i {
+      min-width: 3px;
+    }
+    .metric {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin: 5px 0;
+      font-size: 13px;
+    }
+    .metric i {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+    }
+    .metric span {
+      margin-left: auto;
+      font-variant-numeric: tabular-nums;
+    }
+    .toolbar {
+      border-top: 1px solid var(--line);
+      margin-top: 18px;
+      padding-top: 16px;
+    }
+    #storage select {
+      font: inherit;
+      font-size: 12px;
+      background: var(--paper);
+      color: inherit;
+      max-width: 65%;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 4px;
+    }
+    #storage article {
+      padding: 14px 0;
+    }
+    .flag {
+      font-size: 11px;
+      background: var(--sub);
+      color: var(--muted);
+      white-space: nowrap;
+      border-radius: 5px;
+      padding: 2px 6px;
+    }
+    .active {
+      background: var(--soft);
+      color: var(--accent);
+    }
+    .hint {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .action {
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      font-size: 13px;
+      padding: 6px 11px;
+    }
+    .danger,
+    .danger:hover {
+      background: var(--danger);
+      color: var(--paper);
+      border-color: transparent;
+    }
+    .warning {
+      color: var(--danger);
+      font-size: 13px;
+    }
+    .choices {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 9px;
+    }
+    .choices .action:last-child {
+      color: var(--muted);
+    }
+    details {
+      margin-top: 13px;
+      font-size: 13px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 550;
+    }
+    #storage code {
+      display: block;
+      white-space: pre-wrap;
+      font:
+        12px/1.5 ui-monospace,
+        monospace;
+      background: var(--sub);
+      border-radius: 6px;
+      padding: 8px;
+      margin: 5px 0 10px;
+    }
+    .result {
+      border-left: 3px solid var(--accent);
+      padding: 8px 10px;
+      background: var(--soft);
+      font-size: 13px;
+      margin-bottom: 15px;
+    }
+    #storage .check {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      font-size: 13px;
+      margin: 20px 0 12px;
+    }
+    .check input {
+      accent-color: var(--accent);
+      margin-top: 4px;
+    }
+    #storage .back {
+      padding: 0 0 14px;
+      color: var(--accent);
+      font-size: 13px;
+    }
+    #storage .preview {
+      margin: 18px 0;
+      font-size: 13px;
+    }
+    .preview b {
+      display: block;
+      margin: 10px 0 3px;
+    }
+    #storage .blocked {
+      background: var(--sub);
+      padding: 12px;
+      border-radius: 8px;
+      margin-top: 12px;
+    }
+    #storage .orphan {
+      margin-top: 20px;
+      border-top: 1px solid var(--line);
+      padding-top: 14px;
     }
   </style>
   <header>
@@ -174,12 +369,14 @@
     <nav>
       <button id="boardTab" aria-pressed="true">消息</button
       ><button id="teamTab" aria-pressed="false">成员</button>
+      <button id="storageTab" aria-pressed="false">存储管理</button>
     </nav>
   </header>
   <div id="notice" role="status"></div>
   <main>
     <section id="feed"></section>
     <section id="team" hidden></section>
+    <section id="storage" hidden aria-live="polite"></section>
   </main>
   <script>
     const el = (id) => document.getElementById(id);
@@ -193,14 +390,335 @@
       n.textContent = text;
       return n;
     }
-    function tab(team) {
-      el("boardTab").setAttribute("aria-pressed", String(!team));
-      el("teamTab").setAttribute("aria-pressed", String(team));
-      el("team").hidden = !team;
-      el("feed").hidden = team;
+    const storage = el("storage");
+    let screen = "feed",
+      inventory,
+      preview,
+      stage = "",
+      filter = "0",
+      request = null;
+    const scopes = { workspace: "工作空间", history: "子会话", all: "完整清理" };
+    const format = (n) =>
+      n >= 1073741824
+        ? (n / 1073741824).toFixed(2) + " GiB"
+        : n >= 1048576
+          ? (n / 1048576).toFixed(1) + " MiB"
+          : n >= 1024
+            ? (n / 1024).toFixed(1) + " KiB"
+            : n + " B";
+    function button(title, fn, cls = "action") {
+      const b = node("button", title, cls);
+      b.onclick = fn;
+      return b;
     }
-    el("boardTab").onclick = () => tab(false);
-    el("teamTab").onclick = () => tab(true);
+    function row(...items) {
+      const div = node("div", "", "row");
+      div.append(...items);
+      return div;
+    }
+    function storageRequest(action, args = {}) {
+      if (request || !ready) return;
+      stage = action;
+      const num = ++id;
+      const destructive = action === "confirm";
+      const timeout = setTimeout(() => {
+        if (request?.id !== num) return;
+        request = null;
+        problem(destructive ? "清理结果尚未确认，请刷新核对。" : "读取超时，请刷新后重试。");
+      }, 120000);
+      request = { id: num, timeout };
+      storage.replaceChildren(
+        node(
+          "p",
+          action === "protect"
+            ? "正在更新保留期限…"
+            : action === "scan"
+              ? "正在核对团队和文件大小…"
+              : destructive
+                ? "正在重新核对并清理…"
+                : "正在检查 Git 和会话归属…",
+          "hint"
+        )
+      );
+      send({
+        id: num,
+        method: "tools/call",
+        params: {
+          name: destructive ? "swarm_cleanup" : action === "protect" ? "swarm_protect" : "swarm_storage",
+          arguments: args
+        }
+      });
+    }
+    function problem(message) {
+      storage.replaceChildren(
+        node("h2", stage === "confirm" ? "清理未全部完成" : "暂时无法操作"),
+        node("p", message, "warning"),
+        node(
+          "p",
+          stage === "confirm" ? "已处理的项目不会自动还原。重新扫描后再预览剩余项。" : "未执行删除。",
+          "hint"
+        ),
+        button("重新扫描", () => storageRequest("scan"))
+      );
+    }
+    function tab(name) {
+      if (request && (stage === "protect" || stage === "confirm")) return;
+      if (!ready) return;
+      if (request) {
+        clearTimeout(request.timeout);
+        request = null;
+      }
+      pending = 0;
+      screen = name;
+      for (const [pane, key] of [
+        ["feed", "boardTab"],
+        ["team", "teamTab"],
+        ["storage", "storageTab"]
+      ]) {
+        el(pane).hidden = pane !== name;
+        el(key).setAttribute("aria-pressed", String(pane === name));
+      }
+      document.querySelector("header").classList.toggle("storage-mode", name === "storage");
+      el("notice").hidden = name === "storage";
+      window.scrollTo(0, 0);
+      if (name === "storage") storageRequest("scan");
+      else refresh();
+    }
+    el("boardTab").onclick = () => tab("feed");
+    el("teamTab").onclick = () => tab("team");
+    el("storageTab").onclick = () => tab("storage");
+    let receipt = "";
+    function drawStorage() {
+      const { teams, orphans, boardBytes } = inventory;
+      const work = teams.reduce((n, t) => n + t.bytes, 0),
+        history = teams.reduce((n, t) => n + t.historyBytes, 0),
+        unknown = teams.reduce((n, t) => n + t.unknown, 0);
+      const total = work + history + boardBytes;
+      storage.replaceChildren();
+      if (receipt) storage.append(node("div", receipt, "result"));
+      storage.append(
+        row(node("h2", "已统计占用"), node("small", teams.length + " 个团队")),
+        node("div", format(total), "total")
+      );
+      const bar = node("div", "", "bar");
+      storage.append(bar);
+      for (const [label, value, color] of [
+        ["独立工作空间", work, "var(--accent)"],
+        ["子会话记录", history, "#7c8cdb"],
+        ["共享看板数据库", boardBytes, "#c69645"]
+      ]) {
+        const icon = node("i", "");
+        icon.style.background = color;
+        if (value) {
+          const segment = icon.cloneNode();
+          segment.style.flexGrow = value / total;
+          bar.append(segment);
+        }
+        const line = node("div", "", "metric");
+        line.append(icon, label, node("span", format(value)));
+        storage.append(line);
+      }
+      storage.append(
+        node(
+          "p",
+          "按文件大小统计，不含主聊天和共享历史索引。" +
+            (unknown ? "另有 " + unknown + " 条记录大小未知。" : ""),
+          "hint"
+        )
+      );
+      const select = node("select", "");
+      select.setAttribute("aria-label", "按结束时间筛选");
+      for (const [value, label] of [
+        ["0", "全部团队"],
+        ["7", "已结束 ≥ 7 天"],
+        ["30", "已结束 ≥ 30 天"]
+      ]) {
+        const option = node("option", label);
+        option.value = value;
+        select.append(option);
+      }
+      select.value = filter;
+      select.onchange = () => {
+        filter = select.value;
+        drawStorage();
+      };
+      const toolbar = row(node("h2", "按团队清理"), select);
+      toolbar.classList.add("toolbar");
+      storage.append(toolbar);
+      storage.append(node("p", "仅手动清理。保护期从设置时起算，到期不自动删除。", "hint"));
+      const visible = teams.filter(
+        (t) => filter === "0" || (!t.locked && Date.now() - t.updated >= Number(filter) * 86400000)
+      );
+      if (!visible.length)
+        storage.append(node("p", teams.length ? "没有符合条件的团队。" : "当前插件还没有团队。", "hint"));
+      for (const t of visible) {
+        const article = node("article", "");
+        const active = t.status === "ACTIVE";
+        article.append(
+          row(
+            node("b", t.title),
+            node(
+              "span",
+              active ? "运行中 · 已锁定" : t.locked ? "受保护" : "已结束",
+              active ? "flag active" : "flag"
+            )
+          )
+        );
+        article.append(
+          node(
+            "p",
+            new Date(t.updated).toLocaleDateString("zh-CN") +
+              " · " +
+              t.id.slice(0, 8) +
+              " · " +
+              t.messages +
+              " 条消息",
+            "hint"
+          )
+        );
+        article.append(
+          row(
+            node("small", t.count + " 个工作区 · " + format(t.bytes)),
+            node("small", t.threads + " 条会话 · " + format(t.historyBytes) + (t.unknown ? "+" : ""))
+          )
+        );
+        if (t.locked) article.append(node("p", t.locked, "hint"));
+        else {
+          const choices = node("div", "", "choices");
+          for (const [scope, label] of Object.entries(scopes)) {
+            const b = button(label, () => {
+              receipt = "";
+              storageRequest("preview", { id: t.id, scope });
+            });
+            b.disabled = scope === "workspace" ? !t.count : scope === "history" ? !t.threads : false;
+            choices.append(b);
+          }
+          article.append(choices);
+        }
+        if (!active && (!t.locked || t.protectedUntil === -1 || t.protectedUntil > Date.now())) {
+          const policy = node("select", "");
+          policy.setAttribute("aria-label", "保留期限 · " + t.title);
+          const option = node("option", t.locked ? "修改保护期" : "设置保护期");
+          option.value = "";
+          option.disabled = true;
+          option.selected = true;
+          policy.append(option);
+          for (const [days, label] of [
+            [7, "保留 7 天"],
+            [30, "保留 30 天"],
+            [-1, "永久保留"],
+            [0, "解除保护"]
+          ]) {
+            if (!t.locked && !days) continue;
+            const o = node("option", label);
+            o.value = days;
+            policy.append(o);
+          }
+          policy.onchange = () => storageRequest("protect", { id: t.id, days: Number(policy.value) });
+          const line = row(node("small", t.locked ? "保护已开启" : "可手动清理"), policy);
+          line.style.marginTop = "10px";
+          article.append(line);
+        }
+        storage.append(article);
+      }
+      const scan = node("details", "", "orphan");
+      scan.append(
+        node("summary", "疑似残留 · " + orphans.length),
+        node("p", "仅列出插件目录内未登记的工作区和可关联的附属线程，不自动删除。", "hint")
+      );
+      for (const entry of orphans) scan.append(node("code", entry));
+      storage.append(scan);
+      window.scrollTo(0, 0);
+    }
+    function drawPreview(plan) {
+      preview = plan;
+      const all = plan.scope === "all";
+      const back = button(
+        "‹ 返回存储管理",
+        () => {
+          preview = null;
+          drawStorage();
+        },
+        "back"
+      );
+      storage.replaceChildren(
+        back,
+        node("h2", plan.title),
+        node("p", "清理预览 · " + plan.id.slice(0, 8), "hint"),
+        node("div", format(plan.bytes), "total")
+      );
+      storage.append(node("p", "预计移除的文件大小，不代表磁盘可用空间的增量。", "hint"));
+      const list = node("div", "", "preview");
+      for (const w of plan.workspaces)
+        list.append(
+          node("b", w.instance + " · " + w.files + " 个文件 · " + format(w.bytes)),
+          node("code", w.dir + "\n" + w.branch + " @ " + w.head.slice(0, 9))
+        );
+      for (const t of plan.threads)
+        list.append(
+          node("b", (t.parent ? "Worker" : "模板线程") + " · " + format(t.bytes)),
+          node("code", t.file)
+        );
+      if (all) list.append(node("b", "团队看板 · " + plan.messages + " 条消息"));
+      storage.append(list);
+      const note = all
+        ? "同时删除团队记录、计划与消息。"
+        : plan.scope === "history"
+          ? "保留工作空间、看板与消息。"
+          : "保留全部会话、看板与消息。";
+      storage.append(node("p", note + "不会删除主聊天或共享项目目录。", "blocked"));
+      const check = node("input", "");
+      check.type = "checkbox";
+      const label = node("label", "", "check");
+      label.append(check, "已核对清单，确认永久删除以上内容。");
+      const confirm = button(
+        all ? "完整清理" : "删除" + scopes[plan.scope],
+        () => {
+          if (check.checked && preview === plan) storageRequest("confirm", { token: plan.token });
+        },
+        "action danger"
+      );
+      confirm.disabled = true;
+      check.onchange = () => (confirm.disabled = !check.checked);
+      storage.append(
+        label,
+        row(button("取消", back.onclick), confirm),
+        node("p", "预览两分钟内有效。执行前会重新核对。", "hint")
+      );
+      window.scrollTo(0, 0);
+    }
+    function handleStorage(m) {
+      clearTimeout(request.timeout);
+      request = null;
+      const result = m.result?.structuredContent;
+      if (m.error || m.result?.isError || !result) {
+        problem(m.error?.message || m.result?.content?.[0]?.text || "请刷新后重试。");
+        return;
+      }
+      set("stamp", time(Date.now()) + " 更新");
+      if (stage === "scan") {
+        inventory = result;
+        drawStorage();
+        receipt = "";
+      } else if (stage === "preview") drawPreview(result);
+      else if (stage === "protect") {
+        receipt = result.protectedUntil ? "已开启清理保护。" : "已解除保护，未删除任何内容。";
+        storageRequest("scan");
+      } else {
+        receipt =
+          "已移除 " +
+          result.workspaces +
+          " 个工作区、" +
+          result.threads +
+          " 条子会话" +
+          (result.boardRemoved ? "和团队看板" : "") +
+          "。已核实移除的文件合计 " +
+          format(result.removedBytes) +
+          "。";
+        preview = null;
+        storageRequest("scan");
+      }
+    }
     let previous;
     function render(data) {
       if (!data?.members || !data?.messages) return;
@@ -254,7 +772,7 @@
       last = 0;
     const send = (msg) => parent.postMessage({ jsonrpc: "2.0", ...msg }, "*");
     function refresh() {
-      if (!ready || document.hidden || (pending && Date.now() - last < 12000)) return;
+      if (screen === "storage" || !ready || document.hidden || (pending && Date.now() - last < 12000)) return;
       last = Date.now();
       pending = ++id;
       send({ id, method: "tools/call", params: { name: "swarm_dashboard", arguments: {} } });
@@ -273,6 +791,10 @@
     window.addEventListener("message", (event) => {
       const m = event.data;
       if (event.source !== parent || m?.jsonrpc !== "2.0") return;
+      if (request && m.id === request.id && !m.method) {
+        handleStorage(m);
+        return;
+      }
       if (m.method === "ui/notifications/tool-result") {
         render(m.params?.structuredContent);
         return;
@@ -297,7 +819,8 @@
         else render(m.result.structuredContent);
       }
     });
-    el("refresh").onclick = () => (ready ? refresh() : connect());
+    el("refresh").onclick = () =>
+      !ready ? connect() : screen === "storage" ? storageRequest("scan") : refresh();
     document.addEventListener("visibilitychange", refresh);
     setInterval(refresh, 5000);
     connect();

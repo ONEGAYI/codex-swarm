@@ -75,6 +75,11 @@ CREATE TABLE IF NOT EXISTS swarms (
   updated_at_ms INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS storage_protection (
+  swarm_id TEXT PRIMARY KEY REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+  until_ms INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS members (
   swarm_id TEXT NOT NULL,
   instance_id TEXT NOT NULL,
@@ -580,9 +585,35 @@ export class SwarmStore {
     });
   }
 
+  public protectedUntil(swarmId: string): number {
+    if (this.readOnly && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storage_protection'").get()) return 0;
+    const row = this.db.prepare("SELECT until_ms FROM storage_protection WHERE swarm_id=?").get(swarmId);
+    return Number(row?.until_ms ?? 0);
+  }
+
+  public protectStorage(swarmId: string, until: number): void {
+    this.requireSwarm(swarmId);
+    this.db.prepare("INSERT OR REPLACE INTO storage_protection(swarm_id,until_ms) VALUES (?,?)").run(swarmId, until);
+  }
+
+  public assertNotProtected(swarmId: string): void {
+    const until = this.protectedUntil(swarmId);
+    if (until === -1 || until > Date.now()) throw new Error("团队处于保留期，请先在存储管理中解除保护");
+  }
+
+  public forgetDeletedThread(swarmId:string,threadId:string):void{
+    this.tx(()=>{
+      const team=this.requireSwarm(swarmId);
+      if(team.status==="ACTIVE")throw new Error("不能清理运行中的团队");
+      this.db.prepare("UPDATE members SET thread_id=NULL WHERE swarm_id=? AND role='worker' AND thread_id=?").run(swarmId,threadId);
+      this.db.prepare("UPDATE swarms SET worker_template_thread_id=NULL WHERE swarm_id=? AND worker_template_thread_id=?").run(swarmId,threadId);
+    });
+  }
+
   public deleteSwarm(swarmId: string): void {
     this.tx(() => {
-      for (const table of ["monitor_alerts", "message_mentions", "messages", "channel_events", "channels", "members", "swarms"]) {
+      this.assertNotProtected(swarmId);
+      for (const table of ["storage_protection", "monitor_alerts", "message_mentions", "messages", "channel_events", "channels", "members", "swarms"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE swarm_id=?`).run(swarmId);
       }
     });

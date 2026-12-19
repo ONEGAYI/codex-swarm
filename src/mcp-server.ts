@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,6 +13,8 @@ import { LifecycleManager } from "./engine/lifecycle-manager.js";
 import { MentionRouter } from "./engine/mention-router.js";
 import { workerCaller } from "./engine/worker-transport.js";
 import { WorkspaceManager } from "./engine/workspace-manager.js";
+import { StorageManager } from "./engine/storage-manager.js";
+import { storageTools, storageCall } from "./mcp/storage.js";
 import { LEASE, Sessions } from "./mcp/sessions.js";
 import { dashboard, panelSnapshot, readPanel, resource } from "./mcp/panel.js";
 import { executeToolCall } from "./mcp/tool-dispatch.js";
@@ -130,6 +133,7 @@ export async function startSwarmMcpServer(
     });
   const appServer = createLazyAppServerClient(rawAppServer);
 
+  const storage = new StorageManager(store, appServer, swarmHome, env.CODEX_HOME || path.join(os.homedir(), ".codex"));
   let baseUrl = "";
   let httpServer: http.Server | null = null;
   let webServer: SwarmWebServer | null = null;
@@ -319,7 +323,7 @@ export async function startSwarmMcpServer(
           send({ id, result: {} });
           break;
         case "tools/list":
-          send({ id, result: { tools: [...MCP_TOOL_DEFINITIONS, dashboard] } });
+          send({ id, result: { tools: [...MCP_TOOL_DEFINITIONS, dashboard, ...storageTools] } });
           break;
         case "tools/call": {
           if (id === null || typeof params.name !== "string") {
@@ -327,6 +331,12 @@ export async function startSwarmMcpServer(
             break;
           }
           const {caller, signal} = sessions.resolve((params._meta ?? {}) as Record<string, unknown>);
+          if (storageTools.some((tool) => tool.name === params.name)) {
+            const owner = JSON.stringify([caller.bridgeSessionId, caller.codexThreadId]);
+            const result = await storageCall(storage, owner, params.name, params.arguments ?? {});
+            send({ id, result });
+            break;
+          }
           if (params.name === dashboard.name) {
             const snapshot = panelSnapshot(store, caller);
             send({id,result:{content:[{type:"text",text:snapshot.title || "No Swarm in this chat"}],structuredContent:snapshot}});
