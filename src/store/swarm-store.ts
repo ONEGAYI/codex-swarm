@@ -33,7 +33,7 @@ import type {
   WorkspaceMode
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
-import { normalizeRepoRelativePath } from "../shared/paths.js";
+import { normalizeOwnedPattern } from "../shared/paths.js";
 
 type ChannelActor = {
   swarmId: string;
@@ -678,7 +678,7 @@ export class SwarmStore {
       for (const ch of channels) this.requireChannel(params.swarmId, ch, false);
 
       const cursor = params.initialCursorSeq ?? swarm.headSeq;
-      const ownedPaths = [...new Set((params.ownedPaths ?? []).map(normalizeRepoRelativePath).filter(Boolean))];
+      const ownedPaths = [...new Set((params.ownedPaths ?? []).map(normalizeOwnedPattern).filter(Boolean))];
       const skills = [...new Set((params.skills ?? []).map((s) => s.trim()).filter(Boolean))];
       const mcpAllowlist =
         params.mcpAllowlist === undefined

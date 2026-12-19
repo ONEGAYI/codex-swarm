@@ -30,10 +30,9 @@ foreach ($entry in ($env:SWARM_ROOTS_JSON | ConvertFrom-Json)) {
 `;
 
 export async function probeDirectoryAccess(roots: string[]) {
-  const exe = path.join(
-    process.env.SystemRoot || "C:\\Windows",
-    "System32/WindowsPowerShell/v1.0/powershell.exe"
-  );
+  const systemRoot = process.env.SystemRoot;
+  if (!systemRoot || !path.isAbsolute(systemRoot)) throw Error("Missing Windows SystemRoot");
+  const exe = path.join(systemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
   const { stdout } = await run(exe, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", probe], {
     env: { ...process.env, SWARM_ROOTS_JSON: JSON.stringify(roots) },
     timeout: 15000,

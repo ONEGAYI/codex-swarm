@@ -443,6 +443,113 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     }
   );
 
+  it.runIf(process.platform === "win32")(
+    "keeps explicit directory leases and checks exactly the applied roots",
+    async () => {
+      const probe = vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([]);
+      const result = await manager.handleSwarmTool(coordCaller, {
+        action: "add",
+        name: "pilot",
+        brief: "Keep directory intent",
+        owned_paths: ["pilot/", "nested\\draft\\", "src/report-*.md"]
+      });
+      if (!("added" in result)) throw Error("expected worker");
+      const expected = ["pilot", "nested/draft", "src"].map((dir) => path.join(repoDir, dir));
+      expect(probe).toHaveBeenCalledWith(expected);
+      expect(expected.every((dir) => fs.statSync(dir).isDirectory())).toBe(true);
+      expect(fs.existsSync(path.join(repoDir, "src/report-"))).toBe(false);
+      const worker = store.getActiveMemberByName(result.swarm_id, "pilot")!;
+      expect(worker.ownedPaths).toEqual(["pilot/", "nested/draft/", "src/report-*.md"]);
+      fs.rmdirSync(expected[0]!);
+      await new WorkerTransport(appServer, store, async () => "coord-A").resume(
+        store.getSwarm(result.swarm_id)!,
+        worker
+      );
+      expect(fs.statSync(expected[0]!).isDirectory()).toBe(true);
+      const policies = appServer.calls.filter((c) => c.method === "thread/settings/update");
+      expect(policies).toHaveLength(2);
+      for (const policy of policies)
+        expect(policy.params).toMatchObject({ sandboxPolicy: { writableRoots: expected } });
+    }
+  );
+
+  it.runIf(process.platform === "win32").each(["/rooted/**", "\\rooted\\**", "\\\\server\\share\\**"])(
+    "rejects %s before normalizing or preparing the workspace",
+    async (pattern) => {
+      const prepare = vi.spyOn(workspaces, "prepareWorkspace");
+      await expect(
+        manager.handleSwarmTool(coordCaller, {
+          action: "add",
+          name: "pilot",
+          brief: "Reject rooted leases",
+          owned_paths: [pattern]
+        })
+      ).rejects.toMatchObject({ code: "INVALID_NAME" });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(fs.readdirSync(repoDir).sort()).toEqual(["README.md", "src"]);
+    }
+  );
+
+  it.runIf(process.platform === "win32")(
+    "will not widen a lease if a prechecked directory changes before fork completes",
+    async () => {
+      const dir = path.join(repoDir, "pilot");
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "result.txt"), "preserved");
+      const saved = path.join(repoDir, "saved");
+      vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([]);
+      appServer.delayRpcMethod.set("thread/fork", async () => {
+        fs.renameSync(dir, saved);
+        fs.symlinkSync(tmpDir, dir, "junction");
+      });
+      const cleanup = vi.spyOn(workspaces, "inspectAndArchiveBeforeKill");
+      await expect(
+        manager.handleSwarmTool(coordCaller, {
+          action: "add",
+          name: "pilot",
+          brief: "No fallback",
+          owned_paths: ["pilot/**"]
+        })
+      ).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(appServer.calls.some((c) => ["thread/settings/update", "turn/start"].includes(c.method))).toBe(
+        false
+      );
+      expect(fs.readFileSync(path.join(saved, "result.txt"), "utf8")).toBe("preserved");
+    }
+  );
+
+  it("does not start a quota recovery turn if the sandbox policy could not be applied", async () => {
+    const result = await manager.handleSwarmTool(coordCaller, {
+      action: "add",
+      name: "pilot",
+      brief: "Test recovery",
+      sandbox: "workspace-write",
+      owned_paths: ["src/sub/**"]
+    });
+    if (!("added" in result)) throw Error("expected worker");
+    store.updateMemberRuntime(result.swarm_id, "pilot#1", {
+      runState: "stopped",
+      activeTurnId: null,
+      lastErrorCode: "usageLimitExceeded"
+    });
+    appServer.calls.length = 0;
+    appServer.delayRpcMethod.set("thread/settings/update", async () => {
+      throw Error("settings unavailable");
+    });
+    await expect(
+      manager.handleSwarmTool(coordCaller, { action: "model", name: "pilot", model: "replacement" })
+    ).rejects.toThrow("settings unavailable");
+    expect(appServer.calls.some((c) => c.method === "turn/start")).toBe(false);
+  });
+
+  it("keeps literal bracketed path segments and only drops wildcard file names", () => {
+    expect(deriveOwnedWritableRoots(repoDir, ["notes/[draft]/chapter.md", "src/report-*.md"])).toEqual([
+      path.join(repoDir, "notes", "[draft]"),
+      path.join(repoDir, "src")
+    ]);
+  });
+
   it("falls back to workspacePath in applyOwnedPathsSandbox for root files & leading wildcards while rejecting path traversal", async () => {
     expect(hasPathTraversal("../outside.txt")).toBe(true);
     expect(hasPathTraversal("src/../outside.txt")).toBe(true);

@@ -39,7 +39,7 @@ import { SwarmError, isSwarmError } from "../shared/errors.js";
 import {
   canonicalizePath,
   findOverlappingOwnedPaths,
-  normalizeRepoRelativePath
+  normalizeOwnedPattern
 } from "../shared/paths.js";
 import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { QUOTA_ERROR_CODES, type TurnDriver } from "./turn-driver.js";
@@ -759,7 +759,7 @@ export class RosterManager {
         }
         const nextGen = existingRows.reduce((acc, m) => Math.max(acc, m.generation), 0) + 1;
         const workspaceMode: WorkspaceMode = item.workspaceMode ?? input.workspace ?? "inherit";
-        const ownedPaths = item.ownedPaths ?? input.owned_paths ?? [];
+        const ownedPaths = (item.ownedPaths ?? input.owned_paths ?? []).map(normalizeOwnedPattern).filter(Boolean);
         if (workspaceMode === "inherit" && ownedPaths.length > 0) {
           const conflicts = findOverlappingOwnedPaths(ownedPaths, pendingLeases);
           if (conflicts.length > 0) {
@@ -771,10 +771,7 @@ export class RosterManager {
               { swarmId: swarm.swarmId, logicalName: item.logicalName, conflicts }
             );
           }
-          const normalized = ownedPaths.map((pat) => normalizeRepoRelativePath(pat)).filter(Boolean);
-          if (normalized.length > 0) {
-            pendingLeases.push({ instanceId: `${item.logicalName}#${nextGen}`, patterns: normalized });
-          }
+          pendingLeases.push({ instanceId: `${item.logicalName}#${nextGen}`, patterns: ownedPaths });
         }
 
         const model = item.model?.trim() || input.model?.trim() || parentMember.model;
@@ -1175,11 +1172,9 @@ export class RosterManager {
       let nextTurnId = target.activeTurnId;
 
       if (wasQuotaStopped && target.threadId) {
-        await this.deps.workerTransport
-          .resume(swarm, target, { model: appliedModel, modelProvider: appliedProvider })
-          .catch((error) => {
-            if (error instanceof OwnedDirectoryError) throw error;
-          });
+        await this.deps.workerTransport.resume(swarm, target, {
+          model: appliedModel, modelProvider: appliedProvider
+        });
         const resumeTurn = await this.deps.appServer.request<{ turn: { id: string } }>("turn/start", {
           threadId: target.threadId,
           model: appliedModel,
