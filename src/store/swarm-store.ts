@@ -203,6 +203,7 @@ function rowToSwarm(r: SqlRow): SwarmRecord {
     bridgeSessionId: (r.bridge_session_id as string | null) ?? null,
     headSeq: Number(r.head_seq),
     plan: parseJson<SwarmPlan | null>(r.plan_json, null),
+    ownerPid: (r.owner_pid as number | null) ?? null,
     boardUrl: (r.board_url as string | null) ?? null,
     uiToken: (r.ui_token as string | null) ?? null,
     createdAtMs: Number(r.created_at_ms),
@@ -295,14 +296,15 @@ export class SwarmStore {
   private readonly db: DatabaseSync;
   private readonly readOnly: boolean;
 
-  public constructor(sqlitePath: string, options?: { readOnly?: boolean }) {
+  public constructor(sqlitePath: string, options?: { readOnly?: boolean; existingOnly?: boolean }) {
     this.readOnly = options?.readOnly ?? false;
-    if (!this.readOnly) {
+    if (!this.readOnly && !options?.existingOnly) {
       fs.mkdirSync(path.dirname(path.resolve(sqlitePath)), { recursive: true });
     }
+    if (options?.existingOnly && !fs.lstatSync(sqlitePath).isFile()) throw Error("存储库不可用");
     this.db = new DatabaseSync(sqlitePath, this.readOnly ? { readOnly: true } : {});
     this.db.exec("PRAGMA busy_timeout=5000;");
-    if (!this.readOnly) {
+    if (!this.readOnly && !options?.existingOnly) {
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
       this.db.exec(SCHEMA_SQL);
       this.tx(() => {
@@ -329,6 +331,7 @@ export class SwarmStore {
           this.db.exec("ALTER TABLE members ADD COLUMN left_after_seq INTEGER;");
         }
         const swarms = this.db.prepare("PRAGMA table_info(swarms)").all();
+        if (!swarms.some((column) => column.name === "owner_pid")) this.db.exec("ALTER TABLE swarms ADD COLUMN owner_pid INTEGER;");
         if (!swarms.some((column) => column.name === "worker_template_thread_id")) {
           this.db.exec("ALTER TABLE swarms ADD COLUMN worker_template_thread_id TEXT;");
         }
@@ -524,7 +527,7 @@ export class SwarmStore {
   }
 
   public setSwarmBoardEndpoint(swarmId: string, boardUrl: string | null, uiToken: string | null): void {
-    this.db.prepare("UPDATE swarms SET board_url=?, ui_token=? WHERE swarm_id=?").run(boardUrl, uiToken, swarmId);
+    this.db.prepare("UPDATE swarms SET board_url=?, ui_token=?, owner_pid=? WHERE swarm_id=?").run(boardUrl, uiToken, boardUrl ? process.pid : 0, swarmId);
   }
 
   public updateSwarmTitleAndPlan(params: {
@@ -586,19 +589,32 @@ export class SwarmStore {
   }
 
   public protectedUntil(swarmId: string): number {
-    if (this.readOnly && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storage_protection'").get()) return 0;
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storage_protection'").get()) return 0;
     const row = this.db.prepare("SELECT until_ms FROM storage_protection WHERE swarm_id=?").get(swarmId);
     return Number(row?.until_ms ?? 0);
   }
 
   public protectStorage(swarmId: string, until: number): void {
     this.requireSwarm(swarmId);
+    this.db.exec("CREATE TABLE IF NOT EXISTS storage_protection (swarm_id TEXT PRIMARY KEY REFERENCES swarms(swarm_id) ON DELETE CASCADE, until_ms INTEGER NOT NULL)");
     this.db.prepare("INSERT OR REPLACE INTO storage_protection(swarm_id,until_ms) VALUES (?,?)").run(swarmId, until);
   }
 
   public assertNotProtected(swarmId: string): void {
     const until = this.protectedUntil(swarmId);
     if (until === -1 || until > Date.now()) throw new Error("团队处于保留期，请先在存储管理中解除保护");
+  }
+
+  public endDisconnected(id:string, snapshot:string):void {
+    this.tx(()=>{
+      const team=this.requireSwarm(id);
+      const members=this.listMembers(id);
+      if(team.status!=="ACTIVE" || members.some(m=>m.activeTurnId || (m.role==="worker" && m.runState==="working")) ||
+        JSON.stringify([team,members])!==snapshot)throw Error("团队状态已变化，请重新核验");
+      const now=Date.now();
+      this.db.prepare("UPDATE members SET run_state='stopped',updated_at_ms=? WHERE swarm_id=? AND phase!='KILLED'").run(now,id);
+      this.db.prepare("UPDATE swarms SET status='COMPLETED',board_url=NULL,ui_token=NULL,updated_at_ms=? WHERE swarm_id=?").run(now,id);
+    });
   }
 
   public forgetDeletedThread(swarmId:string,threadId:string):void{
@@ -614,6 +630,7 @@ export class SwarmStore {
     this.tx(() => {
       this.assertNotProtected(swarmId);
       for (const table of ["storage_protection", "monitor_alerts", "message_mentions", "messages", "channel_events", "channels", "members", "swarms"]) {
+        if (table==="storage_protection" && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storage_protection'").get()) continue;
         this.db.prepare(`DELETE FROM ${table} WHERE swarm_id=?`).run(swarmId);
       }
     });
