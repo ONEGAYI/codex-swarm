@@ -96,6 +96,7 @@ export interface SwarmRecord {
   headSeq: number;
   plan: SwarmPlan | null;
   boardUrl?: string | null;
+  ownerPid?: number | null;
   uiToken?: string | null;
   createdAtMs: number;
   updatedAtMs: number;

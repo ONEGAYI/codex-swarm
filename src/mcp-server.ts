@@ -13,7 +13,7 @@ import { LifecycleManager } from "./engine/lifecycle-manager.js";
 import { MentionRouter } from "./engine/mention-router.js";
 import { workerCaller } from "./engine/worker-transport.js";
 import { WorkspaceManager } from "./engine/workspace-manager.js";
-import { StorageManager } from "./engine/storage-manager.js";
+import { StorageLibraries } from "./engine/storage-libraries.js";
 import { storageTools, storageCall } from "./mcp/storage.js";
 import { LEASE, Sessions } from "./mcp/sessions.js";
 import { dashboard, panelSnapshot, readPanel, resource } from "./mcp/panel.js";
@@ -133,13 +133,14 @@ export async function startSwarmMcpServer(
     });
   const appServer = createLazyAppServerClient(rawAppServer);
 
-  const storage = new StorageManager(store, appServer, swarmHome, env.CODEX_HOME || path.join(os.homedir(), ".codex"));
+
   let baseUrl = "";
   let httpServer: http.Server | null = null;
   let webServer: SwarmWebServer | null = null;
   let webStartPromise: Promise<string> | null = null;
   const sockets = new Set<Socket>();
   const activeSessionSwarms = new Set<string>();
+  const storage = new StorageLibraries(store, appServer, swarmHome, env.CODEX_HOME || path.join(os.homedir(), ".codex"),activeSessionSwarms);
 
   const router = new MentionRouter(store);
   const workspaces = new WorkspaceManager({ store, swarmHome });
@@ -403,6 +404,7 @@ export async function startSwarmMcpServer(
       try { store.checkpoint(); } catch {}
       await lifecycle.shutdown().catch(() => undefined);
       await appServer.close().catch(() => undefined);
+      storage.close();
       try { store.close(); } catch {}
     })();
     return closePromise;

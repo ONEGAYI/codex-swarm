@@ -5,13 +5,16 @@ import path from "node:path";
 import os from "node:os";
 import { AppServerClient } from "../dist/protocol/app-server-client.js";
 import { SwarmStore } from "../dist/store/swarm-store.js";
-import { StorageManager } from "../dist/engine/storage-manager.js";
+import { StorageLibraries } from "../dist/engine/storage-libraries.js";
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-storage-host-"));
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CODEX_|OPENAI_)/i.test(k)));
 env.CODEX_HOME = home;
 const host = new AppServerClient({ env, cwd: home, codexBin: process.argv[2] || "codex" });
-const store = new SwarmStore(path.join(home, "swarm.sqlite"));
-const storage = new StorageManager(store, host, home, home);
+const root = path.join(home, "storage");
+const local = path.join(root, "swarm-local");
+const store = new SwarmStore(path.join(root, "state-v3.sqlite"));
+const current = new SwarmStore(path.join(local, "state-v3.sqlite"));
+const libraries = new StorageLibraries(current, host, local, home, new Set());
 const options = {
   cwd: home,
   ephemeral: false,
@@ -54,6 +57,10 @@ try {
     coordinatorThreadId: main
   });
   store.setWorkerTemplateThread(swarmId, template);
+  const dir = path.join(root, "clones", swarmId, "dev-1");
+  fs.mkdirSync(dir, { recursive: true });
+  const output = path.join(dir, "unmerged.txt");
+  fs.writeFileSync(output, "preserve this unsubmitted result");
   store.addMember({
     swarmId,
     logicalName: "dev",
@@ -62,8 +69,9 @@ try {
     runState: "stopped",
     model: "offline",
     sandboxMode: "read-only",
-    workspaceMode: "inherit",
-    workspacePath: origin
+    workspaceMode: "branch",
+    gitBranch: "swarm/offline/dev-1",
+    workspacePath: dir
   });
   store.updateMemberRuntime(swarmId, "coordinator#1", { runState: "stopped" });
   store.setSwarmStatus(swarmId, "COMPLETED");
@@ -71,7 +79,9 @@ try {
   const second = (await rpc("thread/start", { ...options, cwd: other })).thread.id;
   await save(second, "Other project");
   fs.renameSync(origin, origin + ".moved");
-  const scan = await storage.scan();
+  const scan = await libraries.scan();
+  assert.equal(scan.teams[0].library, "legacy");
+  const storage = libraries.get("legacy");
   assert.equal(scan.teams[0].originState, "archived");
   assert.equal(scan.teams[0].projectMissing, true);
   const plan = await storage.preview(second, swarmId, "history");
@@ -81,6 +91,7 @@ try {
   );
   const result = await storage.confirm(second, plan.token);
   assert.equal(result.threads, 2);
+  assert.equal(fs.readFileSync(output, "utf8"), "preserve this unsubmitted result");
   assert.equal(store.getSwarm(swarmId).coordinatorThreadId, main);
   assert.ok(fs.existsSync((await rpc("thread/read", { threadId: main, includeTurns: false })).thread.path));
   assert.ok(fs.existsSync((await rpc("thread/read", { threadId: second, includeTurns: false })).thread.path));
@@ -91,6 +102,8 @@ try {
   );
 } finally {
   await host.close();
+  libraries.close();
+  current.close();
   store.close();
   fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }

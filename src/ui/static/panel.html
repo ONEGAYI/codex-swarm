@@ -246,6 +246,15 @@
       font-size: 12px;
       font-weight: 400;
     }
+    #storage .library {
+      max-width: 55%;
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .flag.lost {
+      background: light-dark(#fff0d6, #50381f);
+      color: light-dark(#935108, #ffcb86);
+    }
     #storage article {
       padding: 14px 0;
     }
@@ -316,17 +325,7 @@
       font-size: 13px;
       margin-bottom: 15px;
     }
-    #storage .check {
-      display: flex;
-      align-items: flex-start;
-      gap: 6px;
-      font-size: 13px;
-      margin: 20px 0 12px;
-    }
-    .check input {
-      accent-color: var(--accent);
-      margin-top: 4px;
-    }
+
     #storage .back {
       padding: 0 0 14px;
       color: var(--accent);
@@ -415,6 +414,7 @@
       preview,
       stage = "",
       project = "",
+      library = "",
       filter = "0",
       request = null;
     const scopes = { workspace: "工作空间", history: "子会话", all: "完整清理" };
@@ -446,7 +446,7 @@
         request = null;
         problem(destructive ? "清理结果尚未确认，请刷新核对。" : "读取超时，请刷新后重试。");
       }, 120000);
-      request = { id: num, timeout };
+      request = { id: num, timeout, library: args.library };
       storage.replaceChildren(
         node(
           "p",
@@ -508,8 +508,11 @@
     el("teamTab").onclick = () => tab("team");
     el("storageTab").onclick = () => tab("storage");
     let receipt = "";
+    const sourceName = (key) => (key === "legacy" ? "旧版" : "新版");
     function drawStorage() {
-      const { teams, orphans, boardBytes } = inventory;
+      const teams = inventory.teams.filter((t) => !library || t.library === library);
+      const orphans = inventory.orphans.filter((p) => !library || p.startsWith(sourceName(library) + " · "));
+      const boardBytes = library ? inventory.sizes[library] : inventory.boardBytes;
       const projects = [...new Set(teams.map((t) => t.projectPath))].sort();
       const leaf = (p) => p.split(/[\\/]/).filter(Boolean).at(-1) || p;
       const work = teams.reduce((n, t) => n + t.bytes, 0),
@@ -517,13 +520,32 @@
         unknown = teams.reduce((n, t) => n + t.unknown, 0);
       const total = work + history + boardBytes;
       storage.replaceChildren();
+      const librarySelect = node("select", "", "library");
+      librarySelect.setAttribute("aria-label", "按存储库筛选");
+      for (const [key, title] of [
+        ["", "全部存储库"],
+        ["current", "新版 Swarm"],
+        ["legacy", "旧版 Swarm"]
+      ]) {
+        const option = node("option", title);
+        option.value = key;
+        librarySelect.append(option);
+      }
+      librarySelect.value = library;
+      librarySelect.onchange = () => {
+        library = librarySelect.value;
+        project = "";
+        filter = "0";
+        drawStorage();
+      };
+      storage.append(row(node("h2", "存储占用"), librarySelect));
+      if (inventory.warning) storage.append(node("p", inventory.warning, "warning"));
       if (receipt) storage.append(node("div", receipt, "result"));
       storage.append(
         row(
-          node("h2", "全部项目占用"),
+          node("div", format(total), "total"),
           node("small", projects.length + " 个项目 · " + teams.length + " 个团队")
-        ),
-        node("div", format(total), "total")
+        )
       );
       const bar = node("div", "", "bar");
       storage.append(bar);
@@ -575,6 +597,7 @@
       select.setAttribute("aria-label", "按团队状态筛选");
       for (const [value, label] of [
         ["0", "全部团队"],
+        ["lost", "疑似失联"],
         ["archived", "已归档"],
         ["missing", "来源缺失"],
         ["7", "已结束 ≥ 7 天"],
@@ -591,6 +614,7 @@
       };
       const visible = teams.filter((t) => {
         if (project && t.projectPath !== project) return false;
+        if (filter === "lost") return t.suspected;
         if (filter === "archived") return t.status === "ARCHIVED" || t.originState === "archived";
         if (filter === "missing") return t.projectMissing || t.originState === "missing" || !t.originId;
         return filter === "0" || (!t.locked && Date.now() - t.updated >= Number(filter) * 86400000);
@@ -610,8 +634,16 @@
             node("b", t.title),
             node(
               "span",
-              active ? "运行中 · 已锁定" : t.locked ? "受保护" : t.status === "ARCHIVED" ? "已归档" : "已结束",
-              active ? "flag active" : "flag"
+              t.suspected
+                ? "疑似失联"
+                : active
+                  ? "运行中 · 已锁定"
+                  : t.locked
+                    ? "受保护"
+                    : t.status === "ARCHIVED"
+                      ? "已归档"
+                      : "已结束",
+              t.suspected ? "flag lost" : active ? "flag active" : "flag"
             )
           )
         );
@@ -627,15 +659,13 @@
                   ? "会话状态未知"
                   : "会话 " + t.originId.slice(0, 8);
         source.append(
-          node("summary", leaf(t.projectPath) + " · " + state),
+          node("summary", sourceName(t.library) + " · " + leaf(t.projectPath) + " · " + state),
           node("code", t.projectPath),
           node("small", "原会话：" + (t.originId || "未登记"))
         );
         article.append(source);
         if (t.projectMissing)
-          article.append(
-            node("p", "原项目目录不可用。若仍有独立工作区，请先恢复原路径以核对合并状态。", "warning")
-          );
+          article.append(node("p", "原项目目录不可用。只处理已登记的独立副本。", "warning"));
         article.append(
           node(
             "p",
@@ -654,15 +684,28 @@
             node("small", t.threads + " 条会话 · " + format(t.historyBytes) + (t.unknown ? "+" : ""))
           )
         );
-        if (t.locked) article.append(node("p", t.locked, "hint"));
+        if (t.suspected) {
+          article.append(
+            node("p", "原服务可能已退出。先核验并结束团队，不会删除数据。", "hint"),
+            button("核验失联", () =>
+              storageRequest("preview", { library: t.library, id: t.id, scope: "recover" })
+            )
+          );
+        } else if (t.locked) article.append(node("p", t.locked, "hint"));
         else {
+          if (t.pathProblem) article.append(node("p", "工作区归属不明，仍可单独清理子会话。", "hint"));
           const choices = node("div", "", "choices");
           for (const [scope, label] of Object.entries(scopes)) {
             const b = button(label, () => {
               receipt = "";
-              storageRequest("preview", { id: t.id, scope });
+              storageRequest("preview", { library: t.library, id: t.id, scope });
             });
-            b.disabled = scope === "workspace" ? !t.count : scope === "history" ? !t.threads : false;
+            b.disabled =
+              scope === "workspace"
+                ? !t.count || t.pathProblem
+                : scope === "history"
+                  ? !t.threads
+                  : t.pathProblem;
             choices.append(b);
           }
           article.append(choices);
@@ -686,7 +729,8 @@
             o.value = days;
             policy.append(o);
           }
-          policy.onchange = () => storageRequest("protect", { id: t.id, days: Number(policy.value) });
+          policy.onchange = () =>
+            storageRequest("protect", { library: t.library, id: t.id, days: Number(policy.value) });
           const line = row(node("small", t.locked ? "保护已开启" : "可手动清理"), policy);
           line.style.marginTop = "10px";
           article.append(line);
@@ -705,6 +749,7 @@
     function drawPreview(plan) {
       preview = plan;
       const all = plan.scope === "all";
+      const recover = plan.scope === "recover";
       const back = button(
         "‹ 返回存储管理",
         () => {
@@ -716,17 +761,42 @@
       storage.replaceChildren(
         back,
         node("h2", plan.title),
-        node("p", "清理预览 · " + plan.id.slice(0, 8), "hint"),
+        node(
+          "p",
+          sourceName(plan.library) + " · " + (recover ? "失联核验" : "清理预览") + " · " + plan.id.slice(0, 8),
+          "hint"
+        ),
         node("code", plan.projectPath),
         node("p", "原会话：" + (plan.originId || "未登记"), "hint"),
-        node("div", format(plan.bytes), "total")
+        node("div", recover ? "" : format(plan.bytes), "total")
       );
+      if (recover) {
+        storage.append(
+          node("p", "看板已断开，最近 5 分钟没有活动。已核验 " + plan.count + " 名成员，无活动回合。"),
+          node(
+            "p",
+            plan.knownPid ? "服务进程已退出或已释放看板。" : "旧记录未保存进程号，已检查本机端口和成员线程。",
+            "hint"
+          ),
+          node("p", "仅结束团队，保留工作空间、子会话和全部消息。", "blocked"),
+          row(
+            button("取消", back.onclick),
+            button(
+              "确认结束团队",
+              () => storageRequest("confirm", { library: plan.library, token: plan.token }),
+              "action"
+            )
+          )
+        );
+        window.scrollTo(0, 0);
+        return;
+      }
       storage.append(node("p", "预计移除的文件大小，不代表磁盘可用空间的增量。", "hint"));
       const list = node("div", "", "preview");
       for (const w of plan.workspaces)
         list.append(
           node("b", w.instance + " · " + w.files + " 个文件 · " + format(w.bytes)),
-          node("code", w.dir + "\n" + w.branch + " @ " + w.head.slice(0, 9))
+          node("code", w.dir + "\n" + w.branch)
         );
       for (const t of plan.threads)
         list.append(
@@ -741,27 +811,29 @@
           ? "保留工作空间、看板与消息。"
           : "保留全部会话、看板与消息。";
       storage.append(node("p", note + "不会删除主聊天或共享项目目录。", "blocked"));
-      const check = node("input", "");
-      check.type = "checkbox";
-      const label = node("label", "", "check");
-      label.append(check, "已核对清单，确认永久删除以上内容。");
+      if (plan.workspaces.length)
+        storage.append(
+          node(
+            "p",
+            "直接删除列出的独立目录，包括未提交文件、未合并提交和克隆内的 stash。不检查 Git 状态，无法撤销。",
+            "warning"
+          )
+        );
       const confirm = button(
         all ? "完整清理" : "删除" + scopes[plan.scope],
         () => {
-          if (check.checked && preview === plan) storageRequest("confirm", { token: plan.token });
+          if (preview === plan) storageRequest("confirm", { library: plan.library, token: plan.token });
         },
         "action danger"
       );
-      confirm.disabled = true;
-      check.onchange = () => (confirm.disabled = !check.checked);
       storage.append(
-        label,
         row(button("取消", back.onclick), confirm),
-        node("p", "预览两分钟内有效。执行前会重新核对。", "hint")
+        node("p", "两分钟内有效。确认后立即执行。", "hint")
       );
       window.scrollTo(0, 0);
     }
     function handleStorage(m) {
+      const selected = request.library;
       clearTimeout(request.timeout);
       request = null;
       const result = m.result?.structuredContent;
@@ -774,21 +846,23 @@
         inventory = result;
         drawStorage();
         receipt = "";
-      } else if (stage === "preview") drawPreview(result);
+      } else if (stage === "preview") drawPreview({ ...result, library: selected });
       else if (stage === "protect") {
         receipt = result.protectedUntil ? "已开启清理保护。" : "已解除保护，未删除任何内容。";
         storageRequest("scan");
       } else {
-        receipt =
-          "已移除 " +
-          result.workspaces +
-          " 个工作区、" +
-          result.threads +
-          " 条子会话" +
-          (result.boardRemoved ? "和团队看板" : "") +
-          "。已核实移除的文件合计 " +
-          format(result.removedBytes) +
-          "。";
+        if (result.ended && filter === "lost") filter = "0";
+        receipt = result.ended
+          ? "已结束失联团队，未删除任何数据。请另选清理范围。"
+          : "已移除 " +
+            result.workspaces +
+            " 个工作区、" +
+            result.threads +
+            " 条子会话" +
+            (result.boardRemoved ? "和团队看板" : "") +
+            "。已核实移除的文件合计 " +
+            format(result.removedBytes) +
+            "。";
         preview = null;
         storageRequest("scan");
       }

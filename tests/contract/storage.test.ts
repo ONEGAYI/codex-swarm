@@ -130,16 +130,17 @@ for (const mode of ["branch", "share"] as const) {
     expect(store.getSwarm(swarmId)?.headSeq).toBe(1);
     expect(store.listWorkerThreadIdsForCleanup(swarmId)).toEqual(["worker"]);
   });
-  it("rejects changes after preview, even for full cleanup: " + mode, async () => {
-    const { dir, deleted, service, preview } = await setup(mode);
-    const plan = await preview("all");
+  it("clears unmerged commits and dirty files by explicit choice: " + mode, async () => {
+    const { dir, repo, deleted, service, preview } = await setup(mode);
     fs.writeFileSync(path.join(dir, "result"), "important");
-    await expect(service.confirm("chat", plan.token)).rejects.toThrow(/未提交/);
     git(dir, "add", ".");
     git(dir, "-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "work");
-    await expect(preview("workspace")).rejects.toThrow(/未合并/);
+    const plan = await preview("workspace");
+    fs.writeFileSync(path.join(dir, "a"), "after preview");
+    await service.confirm("chat", plan.token);
     expect(deleted).toEqual([]);
-    expect(fs.existsSync(dir)).toBe(true);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(fs.readFileSync(path.join(repo, "a"), "utf8")).toBe("original");
   });
 }
 it("locks ACTIVE, including idle teams, and rechecks before deletion", async () => {
@@ -189,11 +190,11 @@ it("never removes inherited roots and keeps unowned directories out of full clea
   expect(store.getSwarm(swarmId)).toBeNull();
   expect(fs.existsSync(dir) && fs.existsSync(leftover)).toBe(true);
 });
-it("rejects ignored user files, links and replaced paths", async () => {
+it("allows ignored files but refuses a replaced directory link", async () => {
   const { dir, repo, preview } = await setup();
   fs.writeFileSync(path.join(dir, ".git/info/exclude"), "*.private\n");
   fs.writeFileSync(path.join(dir, "result.private"), "keep");
-  await expect(preview("workspace")).rejects.toThrow();
+  expect((await preview("workspace")).workspaces.length).toBe(1);
   fs.renameSync(dir, dir + ".old");
   fs.symlinkSync(repo, dir, "junction");
   await expect(preview("workspace")).rejects.toThrow();
@@ -222,11 +223,11 @@ it("does not allow a workspace to disappear from full cleanup after being replac
   fs.renameSync(dir, dir + ".moved");
   await expect(service.confirm("chat", token)).rejects.toThrow();
 });
-it("does not treat user stashes as integrated changes", async () => {
+it("allows manual cleanup of a clone containing a stash", async () => {
   const { dir, preview } = await setup();
   fs.writeFileSync(path.join(dir, "a"), "unsaved");
   git(dir, "stash", "push", "-q");
-  await expect(preview("all")).rejects.toThrow(/stash/);
+  expect((await preview("all")).workspaces).toHaveLength(1);
 });
 
 it("persists 7/30-day or permanent protection and invalidates a pending confirmation", async () => {
@@ -349,9 +350,23 @@ it("does not substitute the current repository if a former project path is missi
   fs.renameSync(repo, repo + ".moved");
   const old = (await service.scan()).teams.find((t) => t.id === swarmId);
   expect(old?.projectMissing).toBe(true);
-  await expect(service.preview("other-chat", swarmId, "workspace")).rejects.toThrow(/原项目/);
-  await expect(service.preview("other-chat", swarmId, "all")).rejects.toThrow(/原项目/);
+  const history = await service.preview("other-chat", swarmId, "history");
+  await service.confirm("other-chat", history.token);
   expect(fs.existsSync(dir)).toBe(true);
-  expect(deleted).toEqual([]);
+  expect(deleted).toEqual(["worker", "template"]);
+  const workspace = await service.preview("other-chat", swarmId, "workspace");
+  await service.confirm("other-chat", workspace.token);
+  expect(fs.existsSync(dir)).toBe(false);
   expect(store.getSwarm(swarmId)).toBeTruthy();
+});
+
+it("does not touch an inaccessible or misdirected workspace when cleaning history", async () => {
+  const { dir, repo, apply, service, deleted } = await setup();
+  fs.renameSync(dir, dir + ".saved");
+  fs.symlinkSync(repo, dir, "junction");
+  expect((await service.scan()).teams[0]?.locked).toBe("");
+  await apply("history");
+  expect(deleted).toEqual(["worker", "template"]);
+  expect(fs.existsSync(path.join(repo, "a"))).toBe(true);
+  await expect(apply("workspace")).rejects.toThrow();
 });
