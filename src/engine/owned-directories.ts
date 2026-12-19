@@ -16,7 +16,7 @@ export class OwnedDirectoryError extends SwarmError {
     target: string,
     reason: string,
     code: "INVALID_NAME" | "PERMISSION_DENIED" = "PERMISSION_DENIED",
-    win32Error?: number
+    failures?: { path: string; access: string; win32Error: number }[]
   ) {
     super(
       code,
@@ -28,7 +28,8 @@ export class OwnedDirectoryError extends SwarmError {
       {
         stage: "owned_paths_preflight",
         path: target,
-        win32Error
+        win32Error: failures?.[0]?.win32Error,
+        failures
       }
     );
   }
@@ -101,7 +102,12 @@ export async function prepareOwnedDirectories(
   for (const pattern of patterns) ensureDirectories(workspace, pattern);
   const resolve = () => {
     try {
-      return deriveOwnedWritableRoots(workspace, patterns) ?? [workspace];
+      // A root file makes the sandbox use the workspace root, but a nested
+      // patch destination can still have different permissions.
+      const targets = patterns.flatMap(
+        (pattern) => deriveOwnedWritableRoots(workspace, [pattern]) ?? [workspace]
+      );
+      return [...new Set(targets)];
     } catch (error) {
       throw new OwnedDirectoryError(workspace, (error as Error).message);
     }
@@ -114,14 +120,22 @@ export async function prepareOwnedDirectories(
       "Windows ACL preflight could not run. Check SystemRoot and Windows PowerShell availability."
     );
   });
-  const first = failures[0];
-  if (first) {
-    throw new OwnedDirectoryError(
-      dirs[first.index]!,
-      `Windows sandbox refresh cannot open this directory with READ_CONTROL | WRITE_DAC (Win32 error ${first.error}).`,
-      "PERMISSION_DENIED",
-      first.error
-    );
+  if (failures.length) {
+    const denied = failures.map(({ index, access, error }) => ({
+      path: dirs[index]!,
+      access,
+      win32Error: error
+    }));
+    const reason = denied
+      .map(({ path, access, win32Error }) => {
+        const operation =
+          access === "WRITE_DAC"
+            ? "sandbox refresh (READ_CONTROL | WRITE_DAC)"
+            : "apply_patch file creation (FILE_ADD_FILE)";
+        return `${operation}: ${path} (Win32 error ${win32Error}).`;
+      })
+      .join(" ");
+    throw new OwnedDirectoryError(denied[0]!.path, reason, "PERMISSION_DENIED", denied);
   }
 
   // A fork/resume RPC can take seconds. Never replace an already checked
@@ -139,6 +153,6 @@ export async function prepareOwnedDirectories(
     if (current.length !== dirs.length || current.some((dir, i) => dir !== dirs[i])) {
       throw new OwnedDirectoryError(workspace, "Writable roots changed after preflight.");
     }
-    return dirs;
+    return dirs.includes(workspace) ? [workspace] : dirs;
   };
 }

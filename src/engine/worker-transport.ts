@@ -137,6 +137,7 @@ export interface WorkerAssignmentHeaderSpec {
 
 export function buildWorkerAssignmentHeader(spec: WorkerAssignmentHeaderSpec): string {
   const isVerifierRole = DEFAULT_SANDBOX_READONLY_NAME_REGEX.test(spec.logicalName);
+  const prefixes = spec.ownedPaths.filter(pattern => /^[^*?]*[^/*?]\*$/.test(pattern));
   return [
     `[swarm initial assignment #${spec.briefSeq} for @${spec.logicalName}]`,
     `Identity: "${spec.logicalName}" (${spec.instanceId}) | Parent: @${spec.parentName}`,
@@ -144,6 +145,9 @@ export function buildWorkerAssignmentHeader(spec: WorkerAssignmentHeaderSpec): s
     ...(spec.ownedPaths.length > 0
       ? [`Owned write paths: ${spec.ownedPaths.join(", ")} (do not modify files outside these paths)`]
       : []),
+    ...prefixes.map(pattern =>
+      `${pattern} is a filename prefix, not a directory lease. For nested output, ask the coordinator for an explicit ${pattern.slice(0, -1)}/** lease unless already covered.`
+    ),
     `Subscribed channels: ${spec.channels.join(", ")}`,
     ...(spec.skills && spec.skills.length > 0
       ? [`Attached skills: ${spec.skills.join(", ")}`]

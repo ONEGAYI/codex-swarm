@@ -79,6 +79,7 @@ export class WorkspaceOps {
   private readonly latestTurnDiffs = new Map<string, string>();
   private readonly swarmBaselineDirtyFiles = new Map<string, Set<string>>();
   private readonly alertedOwnedPathViolations = new Set<string>();
+  private readonly reportedSharedPaths = new Map<string, Set<string>>();
 
   public constructor(
     private readonly store: SwarmStore,
@@ -124,7 +125,7 @@ export class WorkspaceOps {
   ): void {
     const member = this.store.getMemberByInstanceId(swarmId, workerId);
     const swarm = this.store.getSwarm(swarmId);
-    const resolvedRoot = root ?? swarm?.repoRoot ?? member?.workspacePath ?? swarm?.cwd ?? "";
+    const resolvedRoot = root ?? member?.workspacePath ?? swarm?.repoRoot ?? swarm?.cwd ?? "";
     const normalized = paths
       .map((file) =>
         resolvedRoot ? toRepoRelativePosixPath(file, resolvedRoot) : normalizeRepoRelativePath(file)
@@ -232,6 +233,7 @@ export class WorkspaceOps {
       if (key.startsWith(prefix)) this.latestTurnDiffs.delete(key);
     }
     this.swarmBaselineDirtyFiles.delete(swarmId);
+    this.reportedSharedPaths.delete(swarmId);
     for (const key of Array.from(this.alertedOwnedPathViolations)) {
       if (key.startsWith(prefix)) this.alertedOwnedPathViolations.delete(key);
     }
@@ -294,22 +296,12 @@ export class WorkspaceOps {
         }
       }
 
-      if (storedDiffFiles && storedDiffFiles.size > 0) {
-        for (const file of this.filterSharedTreePaths(member, Array.from(storedDiffFiles))) {
-          outOfBoundsSet.add(file);
-        }
-      } else if (exactFileChanges.size === 0) {
-        const audit = await this.workspaces.auditOwnedPathsDiff({
-          workspacePath: member.workspacePath,
-          ownedPaths: member.ownedPaths
-        });
-        if (audit.outOfBoundsFiles.length > 0) {
-          for (const file of this.filterSharedTreePaths(member, audit.outOfBoundsFiles)) {
-            outOfBoundsSet.add(file);
-          }
-        }
-      }
-
+      // Only successful per-worker writes establish authorship. The coordinator
+      // can edit this checkout after the baseline and outside all worker leases.
+      const reported = this.reportedSharedPaths.get(member.swarmId) ?? new Set<string>();
+      this.reportedSharedPaths.set(member.swarmId, reported);
+      const keyFor = (file: string) => (process.platform === "win32" ? file.toLowerCase() : file);
+      for (const file of exactFileChanges) reported.add(keyFor(file));
       const outOfBoundsFiles = Array.from(outOfBoundsSet).sort();
       if (outOfBoundsFiles.length > 0) {
         const dedupKey = `${member.swarmId}:${member.instanceId}:${outOfBoundsFiles.join("|")}`;
@@ -320,6 +312,28 @@ export class WorkspaceOps {
             `@coordinator [blocker] Worker ${member.logicalName} modified file(s) outside its owned_paths lease: ${formatCappedPaths(outOfBoundsFiles)}`
           );
         }
+      }
+
+      let shared = Array.from(storedDiffFiles ?? []);
+      if (!shared.length && !exactFileChanges.size) {
+        shared = (
+          await this.workspaces.auditOwnedPathsDiff({
+            workspacePath: member.workspacePath,
+            ownedPaths: member.ownedPaths
+          })
+        ).outOfBoundsFiles;
+      }
+      const unverified = this.filterSharedTreePaths(member, shared).filter((file) => {
+        const key = keyFor(file);
+        if (reported.has(key)) return false;
+        reported.add(key);
+        return true;
+      });
+      if (unverified.length) {
+        await this.postSystemMessage(
+          member.swarmId,
+          `[review] Shared workspace changes, author unknown (may include coordinator edits): ${formatCappedPaths(unverified.sort())}`
+        );
       }
     }
   }

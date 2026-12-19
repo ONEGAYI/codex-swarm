@@ -582,17 +582,17 @@ export class TurnDriver {
       }
 
       case "item/completed": {
-        const { threadId, item } = notification.params;
-        if (item.type === "fileChange" && Array.isArray(item.changes)) {
+        const { threadId, turnId, item } = notification.params;
+        // A completed notification can describe a failed or declined patch.
+        if (item.type === "fileChange" && item.status === "completed" && Array.isArray(item.changes)) {
           const member = this.deps.store.findMemberByThreadId(threadId);
           if (member && member.role === "worker") {
-            const swarm = this.deps.store.getSwarm(member.swarmId);
-            const rootDir = swarm?.repoRoot ?? member.workspacePath;
+            if (turnId && member.activeTurnId && member.activeTurnId !== turnId) break;
             this.deps.workspaceOps.recordFileChange(
               member.swarmId,
               member.instanceId,
-              item.changes.map((c) => c.path),
-              rootDir
+              item.changes.flatMap(c => c.kind?.move_path ? [c.path, c.kind.move_path] : [c.path]),
+              member.workspacePath
             );
           }
         }

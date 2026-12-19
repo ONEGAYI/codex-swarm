@@ -1372,9 +1372,7 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
     emitTurnCompleted(engine.thread_id, "t-e1");
     await new Promise((r) => setTimeout(r, 25));
 
-    let blockers = store
-      .queryMessages({ swarmId, since: 0 })
-      .filter((m) => m.kind === "blocker");
+    let blockers = store.queryMessages({ swarmId, since: 0 }).filter((m) => m.kind === "blocker");
     expect(blockers).toHaveLength(0);
 
     // 2. Fallback path (empty turnModifiedFiles): git diff has ONLY baseline files + sibling's owned file -> ZERO blockers!
@@ -1386,9 +1384,7 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
     emitTurnCompleted(hud.thread_id, "t-h1");
     await new Promise((r) => setTimeout(r, 25));
 
-    blockers = store
-      .queryMessages({ swarmId, since: 0 })
-      .filter((m) => m.kind === "blocker");
+    blockers = store.queryMessages({ swarmId, since: 0 }).filter((m) => m.kind === "blocker");
     expect(blockers).toHaveLength(0);
 
     // 3. Genuine out-of-bounds edit via item/completed fileChange -> flagged ONCE and deduplicated on repeat
@@ -1419,9 +1415,7 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
     emitTurnCompleted(engine.thread_id, "t-e2");
     await new Promise((r) => setTimeout(r, 25));
 
-    blockers = store
-      .queryMessages({ swarmId, since: 0 })
-      .filter((m) => m.kind === "blocker");
+    blockers = store.queryMessages({ swarmId, since: 0 }).filter((m) => m.kind === "blocker");
     expect(blockers).toHaveLength(1);
     expect(blockers[0]!.bodyText).toContain("package.json");
     expect(blockers[0]!.bodyText).not.toContain("src/types.ts");
@@ -1443,17 +1437,11 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
     emitTurnCompleted(engine.thread_id, "t-e3");
     await new Promise((r) => setTimeout(r, 25));
 
-    blockers = store
-      .queryMessages({ swarmId, since: 0 })
-      .filter((m) => m.kind === "blocker");
+    blockers = store.queryMessages({ swarmId, since: 0 }).filter((m) => m.kind === "blocker");
     expect(blockers).toHaveLength(1);
 
-    // 4. Fallback path with genuine unleased file (README.md) -> flags ONLY README.md
-    workspaces.mockAuditOutOfBounds = [
-      "src/types.ts",
-      "src/engine/scene.ts",
-      "README.md"
-    ];
+    // An unleased path in Git can be the coordinator's work. Surface it without assigning authorship.
+    workspaces.mockAuditOutOfBounds = ["src/types.ts", "src/engine/scene.ts", "README.md"];
     appServer.emitNotification({
       method: "turn/started",
       params: { threadId: hud.thread_id, turn: { id: "t-h2" } }
@@ -1461,13 +1449,67 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
     emitTurnCompleted(hud.thread_id, "t-h2");
     await new Promise((r) => setTimeout(r, 25));
 
-    blockers = store
+    blockers = store.queryMessages({ swarmId, since: 0 }).filter((m) => m.kind === "blocker");
+    expect(blockers).toHaveLength(1);
+    const reviews = store
       .queryMessages({ swarmId, since: 0 })
-      .filter((m) => m.kind === "blocker");
-    expect(blockers).toHaveLength(2);
-    expect(blockers[1]!.bodyText).toContain("README.md");
-    expect(blockers[1]!.bodyText).not.toContain("src/types.ts");
-    expect(blockers[1]!.bodyText).not.toContain("src/engine/scene.ts");
+      .filter((m) => m.bodyText.includes("README.md"));
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]!.kind).not.toBe("blocker");
+    expect(reviews[0]!.bodyText).not.toMatch(/Worker hud|src\/types.ts|src\/engine\/scene.ts/);
+
+    // A second worker sees the same shared change. A declined/failed patch is not a write.
+    appServer.emitNotification({
+      method: "turn/started",
+      params: { threadId: engine.thread_id, turn: { id: "t-e4" } }
+    } as ServerNotification);
+    for (const status of ["failed", "declined"]) {
+      appServer.emitNotification({
+        method: "item/completed",
+        params: {
+          threadId: engine.thread_id,
+          turnId: "t-e4",
+          item: { type: "fileChange", status, changes: [{ path: "rejected.md" }] }
+        }
+      } as unknown as ServerNotification);
+    }
+    appServer.emitNotification({
+      method: "turn/diff/updated",
+      params: { threadId: engine.thread_id, turnId: "t-e4", diff: "+++ b/README.md\n" }
+    } as ServerNotification);
+    emitTurnCompleted(engine.thread_id, "t-e4");
+    await new Promise((r) => setTimeout(r, 30));
+    const all = store.queryMessages({ swarmId, since: 0 });
+    expect(all.filter((m) => m.bodyText.includes("README.md"))).toHaveLength(1);
+    expect(all.filter((m) => m.bodyText.includes("rejected.md"))).toHaveLength(0);
+
+    // A successful rename out of the lease is direct evidence even after a shared notice.
+    appServer.emitNotification({
+      method: "turn/started",
+      params: { threadId: engine.thread_id, turn: { id: "t-e5" } }
+    } as ServerNotification);
+    appServer.emitNotification({
+      method: "item/completed",
+      params: {
+        threadId: engine.thread_id,
+        turnId: "t-e5",
+        item: {
+          type: "fileChange",
+          status: "completed",
+          changes: [{ path: "src/engine/notes.md", kind: { type: "update", move_path: "README.md" } }]
+        }
+      }
+    } as unknown as ServerNotification);
+    emitTurnCompleted(engine.thread_id, "t-e5");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(
+      store
+        .queryMessages({ swarmId, since: 0 })
+        .some(
+          (m) =>
+            m.kind === "blocker" && m.bodyText.includes("Worker engine") && m.bodyText.includes("README.md")
+        )
+    ).toBe(true);
   });
 
   it("Fix 3: does not re-wake a worker for messages already read via read_board after swarm_wait and turn/completed", async () => {
