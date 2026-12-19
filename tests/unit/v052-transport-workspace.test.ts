@@ -2,12 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as permissions from "../../src/engine/windows-directory-access.js";
 import { AuthTokenService } from "../../src/engine/auth-tokens.js";
 import { LifecycleManager } from "../../src/engine/lifecycle-manager.js";
 import { MentionRouter } from "../../src/engine/mention-router.js";
 import {
   buildWorkerAssignmentHeader,
+  WorkerTransport,
   buildWorkerDeveloperInstructions
 } from "../../src/engine/worker-transport.js";
 import { WorkspaceManager } from "../../src/engine/workspace-manager.js";
@@ -192,10 +194,254 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await manager.shutdown();
     store.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
+
+  it.runIf(process.platform === "win32")(
+    "prepares owned directories on the host before fork and resume",
+    async () => {
+      const dir = path.join(repoDir, "scratch", "译制 pilot");
+      const allowed = ["scratch/译制 pilot/**", "output/docs/report.txt", "src/sub/*.md"];
+      let existedAtFork = false;
+      appServer.delayRpcMethod.set("thread/fork", async () => {
+        existedAtFork = fs.existsSync(dir);
+      });
+      const result = await manager.handleSwarmTool(coordCaller, {
+        action: "add",
+        name: "pilot",
+        brief: "Verify first launch",
+        owned_paths: allowed
+      });
+      if (!("added" in result)) throw Error("expected worker");
+      expect(existedAtFork).toBe(true);
+      expect(fs.readdirSync(dir)).toEqual([]);
+      expect(fs.readdirSync(path.join(repoDir, "output/docs"))).toEqual([]);
+      expect(appServer.calls.find((c) => c.method === "thread/settings/update")?.params).toMatchObject({
+        sandboxPolicy: {
+          type: "workspaceWrite",
+          writableRoots: [dir, path.join(repoDir, "output/docs"), path.join(repoDir, "src/sub")]
+        }
+      });
+      const team = store.getSwarm(result.swarm_id)!;
+      const member = store.getActiveMemberByName(team.swarmId, "pilot")!;
+      const transport = new WorkerTransport(appServer, store, async () => "coord-A");
+      fs.rmdirSync(dir);
+      let existedAtResume = false;
+      appServer.delayRpcMethod.set("thread/resume", async () => {
+        existedAtResume = fs.existsSync(dir);
+      });
+      await transport.resume(team, member);
+      expect(existedAtResume).toBe(true);
+      fs.rmdirSync(dir);
+      fs.writeFileSync(dir, "existing artifact");
+      await expect(transport.resume(team, member)).rejects.toMatchObject({
+        code: "PERMISSION_DENIED",
+        details: { path: dir }
+      });
+      expect(appServer.calls.filter((c) => c.method === "thread/resume")).toHaveLength(1);
+      expect(fs.readFileSync(dir, "utf8")).toBe("existing artifact");
+    }
+  );
+
+  it.runIf(process.platform === "win32")(
+    "detects WRITE_DAC denial even on a writable existing folder without changing it",
+    async () => {
+      const dir = path.join(repoDir, "pilot");
+      fs.mkdirSync(dir);
+      vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([{ index: 0, error: 5 }]);
+      fs.writeFileSync(path.join(dir, "result.txt"), "keep");
+      await expect(
+        manager.handleSwarmTool(coordCaller, {
+          action: "add",
+          name: "pilot",
+          brief: "Locked ACL",
+          owned_paths: ["pilot/**"]
+        })
+      ).rejects.toMatchObject({
+        code: "PERMISSION_DENIED",
+        message: expect.stringContaining("WRITE_DAC"),
+        details: { path: dir, win32Error: 5 }
+      });
+      expect(appServer.calls.some((c) => ["thread/fork", "turn/start"].includes(c.method))).toBe(false);
+      expect(fs.readFileSync(path.join(dir, "result.txt"), "utf8")).toBe("keep");
+      expect(permissions.probeDirectoryAccess).toHaveBeenCalledWith([dir]);
+    }
+  );
+
+  it.runIf(process.platform === "win32")(
+    "checks an existing literal directory, not its unleased parent",
+    async () => {
+      const scoped = path.join(repoDir, "src", "sub");
+      const check = vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([]);
+      await manager.handleSwarmTool(coordCaller, {
+        action: "add",
+        name: "scoped",
+        brief: "Use one existing folder",
+        owned_paths: ["src/sub"]
+      });
+      expect(check).toHaveBeenCalledWith([scoped]);
+    }
+  );
+
+  it.runIf(process.platform === "win32")(
+    "stops before resume when the workspace itself was replaced by a junction",
+    async () => {
+      const outside = path.join(tmpDir, "outside");
+      fs.mkdirSync(outside);
+      const result = await manager.handleSwarmTool(coordCaller, {
+        action: "add",
+        name: "pilot",
+        brief: "check workspace",
+        owned_paths: ["scratch/pilot/**"]
+      });
+      if (!("added" in result)) throw Error("expected worker");
+      const member = store.getActiveMemberByName(result.swarm_id, "pilot")!;
+      const transport = new WorkerTransport(appServer, store, async () => "coord-A");
+      fs.symlinkSync(outside, path.join(tmpDir, "replaced"), "junction");
+      await expect(
+        transport.resume(store.getSwarm(result.swarm_id)!, {
+          ...member,
+          workspacePath: path.join(tmpDir, "replaced")
+        })
+      ).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      expect(fs.readdirSync(outside)).toEqual([]);
+    }
+  );
+
+  it.runIf(process.platform === "win32")(
+    "never follows a junction or reclaims a failed worker's tree",
+    async () => {
+      const outside = path.join(tmpDir, "external");
+      fs.mkdirSync(outside);
+      fs.symlinkSync(outside, path.join(repoDir, "linked"), "junction");
+      let reclaimed = false;
+      const cleanup = workspaces.inspectAndArchiveBeforeKill.bind(workspaces);
+      workspaces.inspectAndArchiveBeforeKill = async () => {
+        reclaimed = true;
+        return cleanup();
+      };
+      await expect(
+        manager.handleSwarmTool(coordCaller, {
+          action: "add",
+          workspace: "share",
+          name: "pilot",
+          brief: "Protect other roots",
+          owned_paths: ["linked/missing/**"]
+        })
+      ).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      expect(reclaimed).toBe(false);
+      expect(fs.readdirSync(outside)).toEqual([]);
+      expect(fs.lstatSync(path.join(repoDir, "linked")).isSymbolicLink()).toBe(true);
+      expect(appServer.calls.some((c) => c.method === "thread/fork")).toBe(false);
+      const retry = await manager.handleSwarmTool(coordCaller, {
+        action: "add",
+        workspace: "share",
+        name: "pilot",
+        brief: "New generation",
+        owned_paths: ["safe/**"]
+      });
+      expect(retry).toMatchObject({ added: [{ generation: 2 }] });
+    }
+  );
+
+  it.runIf(process.platform === "win32")(
+    "does not create guesses for read-only, root files or partial globs",
+    async () => {
+      await manager.handleSwarmTool(coordCaller, {
+        action: "add",
+        name: "reviewer",
+        sandbox: "read-only",
+        brief: "review",
+        owned_paths: ["review/**"]
+      });
+      await manager.handleSwarmTool(coordCaller, {
+        action: "add",
+        name: "writer",
+        workspace: "share",
+        brief: "edit",
+        owned_paths: ["out*.ts", "NOTES", "*.md"]
+      });
+      expect(fs.readdirSync(repoDir).sort()).toEqual(["README.md", "src"]);
+    }
+  );
+
+  it.each(["share", "branch"] as const)(
+    "preserves an existing %s workspace on a directory collision",
+    async (mode) => {
+      execFileSync("git", ["init", "-q"], { cwd: repoDir });
+      const wm = new WorkspaceManager({ store, swarmHome: tmpDir });
+      const dir = path.join(tmpDir, mode === "share" ? "worktrees" : "clones", "demo", "pilot-1");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "result.txt"), "keep");
+      await expect(
+        wm.prepareWorkspace({
+          swarmId: "demo",
+          baseCwd: repoDir,
+          repoRoot: repoDir,
+          logicalName: "pilot",
+          generation: 1,
+          mode,
+          ownedPaths: ["scratch/pilot/**"]
+        })
+      ).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      expect(fs.readFileSync(path.join(dir, "result.txt"), "utf8")).toBe("keep");
+    }
+  );
+
+  it("does not reset an existing worker branch on worktree add retry", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    git("init", "-q");
+    const commit = () =>
+      git(
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "baseline"
+      );
+    commit();
+    const branch = "swarm/demo/pilot-1";
+    git("branch", branch);
+    const saved = git("rev-parse", branch);
+    commit();
+    const wm = new WorkspaceManager({ store, swarmHome: tmpDir });
+    await expect(
+      wm.prepareWorkspace({
+        swarmId: "demo",
+        baseCwd: repoDir,
+        repoRoot: repoDir,
+        logicalName: "pilot",
+        generation: 1,
+        mode: "share",
+        ownedPaths: ["scratch/pilot/**"]
+      })
+    ).rejects.toThrow();
+    expect(git("rev-parse", branch)).toBe(saved);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "rejects absolute owned paths before any worker starts",
+    async () => {
+      const outside = path.join(tmpDir, "outside");
+      await expect(
+        manager.handleSwarmTool(coordCaller, {
+          action: "add",
+          name: "bad",
+          brief: "invalid path",
+          owned_paths: [outside + "/**"]
+        })
+      ).rejects.toMatchObject({ code: "INVALID_NAME" });
+      expect(fs.existsSync(outside)).toBe(false);
+      expect(appServer.calls.some((c) => c.method === "thread/fork")).toBe(false);
+    }
+  );
 
   it("falls back to workspacePath in applyOwnedPathsSandbox for root files & leading wildcards while rejecting path traversal", async () => {
     expect(hasPathTraversal("../outside.txt")).toBe(true);

@@ -208,50 +208,30 @@ export class WorkspaceManager implements IWorkspaceManager {
 
     const dirLeaf = `${params.logicalName}-${params.generation}`;
     const gitBranch = `swarm/${params.swarmId}/${dirLeaf}`;
+    const parent = params.mode === "share" ? this.paths.worktreesDir : this.paths.clonesDir;
+    const destination = path.join(parent, params.swarmId, dirLeaf);
+    if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
+      throw new SwarmError(
+        "PERMISSION_DENIED",
+        `Workspace already exists: "${destination}". Inspect it before retrying; no files were removed.`,
+        { path: destination }
+      );
+    }
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
 
     if (params.mode === "share") {
-      const wtPath = path.join(this.paths.worktreesDir, params.swarmId, dirLeaf);
-      fs.mkdirSync(path.dirname(wtPath), { recursive: true });
-      if (fs.existsSync(wtPath)) {
-        await this.unlinkManagedJunctions(wtPath);
-        await this.runGit([
-          "-C",
-          repoRoot,
-          "worktree",
-          "remove",
-          "--force",
-          wtPath
-        ]).catch(() => undefined);
-        fs.rmSync(wtPath, { recursive: true, force: true });
-        await this.runGit(["-C", repoRoot, "worktree", "prune"]).catch(() => undefined);
-      }
+      const wtPath = destination;
 
+      const add = () => this.runGit(["-C", repoRoot, "worktree", "add", "-b", gitBranch, wtPath, "HEAD"]);
       try {
-        await this.runGit([
-          "-C",
-          repoRoot,
-          "worktree",
-          "add",
-          "-b",
-          gitBranch,
-          wtPath,
-          "HEAD"
-        ]);
+        await add();
       } catch (firstErr) {
         // Retry once after 600ms in case a concurrent worker held .git/config.lock
-        // Use -B on retry so a branch ref created during the first attempt does not block retry.
+        // Never reset an existing branch or reuse a partially populated worktree.
         await sleepMs(600);
+        if (pathEntryExistsNoFollow(wtPath)) throw firstErr;
         try {
-          await this.runGit([
-            "-C",
-            repoRoot,
-            "worktree",
-            "add",
-            "-B",
-            gitBranch,
-            wtPath,
-            "HEAD"
-          ]);
+          await add();
         } catch {
           throw firstErr;
         }
@@ -267,11 +247,7 @@ export class WorkspaceManager implements IWorkspaceManager {
     }
 
     // mode === "branch"
-    const clonePath = path.join(this.paths.clonesDir, params.swarmId, dirLeaf);
-    fs.mkdirSync(path.dirname(clonePath), { recursive: true });
-    if (fs.existsSync(clonePath)) {
-      fs.rmSync(clonePath, { recursive: true, force: true });
-    }
+    const clonePath = destination;
 
     await this.runGit(["clone", "--no-hardlinks", repoRoot, clonePath]);
     await this.propagateLocalGitIdentity(repoRoot, clonePath);

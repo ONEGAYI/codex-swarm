@@ -50,6 +50,7 @@ import {
   type WorkerTransport
 } from "./worker-transport.js";
 import type { WorkspaceOps } from "./workspace-ops.js";
+import { OwnedDirectoryError } from "./owned-directories.js";
 
 const COORDINATOR_THREAD_SOURCE_KINDS: readonly ThreadSourceKind[] = [
   "cli",
@@ -872,7 +873,15 @@ export class RosterManager {
               this.deps.store.updateMemberRuntime(swarm.swarmId, member.instanceId, { threadId });
               return { item, member, threadId };
             } catch (error) {
-              await this.disposeUnstartedWorker(swarm, member);
+              if (error instanceof OwnedDirectoryError) {
+                // Keep failed workspaces registered and reserve their generation.
+                this.deps.emitMemberUpdated(
+                  this.deps.store.markMemberKilled({ swarmId: swarm.swarmId, instanceId: member.instanceId })
+                );
+                this.deps.wakeups.signal(swarm.swarmId);
+              } else {
+                await this.disposeUnstartedWorker(swarm, member);
+              }
               throw error;
             }
           })
@@ -1168,7 +1177,9 @@ export class RosterManager {
       if (wasQuotaStopped && target.threadId) {
         await this.deps.workerTransport
           .resume(swarm, target, { model: appliedModel, modelProvider: appliedProvider })
-          .catch(() => undefined);
+          .catch((error) => {
+            if (error instanceof OwnedDirectoryError) throw error;
+          });
         const resumeTurn = await this.deps.appServer.request<{ turn: { id: string } }>("turn/start", {
           threadId: target.threadId,
           model: appliedModel,

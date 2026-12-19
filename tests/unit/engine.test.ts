@@ -605,6 +605,7 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-swarm-lifecycle-"));
+    coordCaller.cwd = tmpDir;
     store = new SwarmStore(path.join(tmpDir, "state.sqlite"));
     appServer = new MockAppServerClient();
     auth = new AuthTokenService({ uiToken: "ui-1" });
@@ -1671,7 +1672,7 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
       id: "coord-thread-1",
       model: "gpt-6.2-sol",
       modelProvider: "openai",
-      cwd: "D:\\repo",
+      cwd: coordCaller.cwd,
       turns: [
         {
           status: "completed",

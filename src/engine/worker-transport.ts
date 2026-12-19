@@ -28,6 +28,7 @@ import type {
 import { SwarmError, isSwarmError } from "../shared/errors.js";
 import { canonicalizePath, deriveOwnedWritableRoots, hasPathTraversal } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
+import { prepareOwnedDirectories } from "./owned-directories.js";
 
 export const DEFAULT_WORKER_MCP_ALLOWLIST: readonly string[] = [];
 
@@ -563,7 +564,7 @@ export class WorkerTransport {
     }
 
     // deriveOwnedWritableRoots intentionally returns null for root-level files (e.g. README.md),
-    // not-yet-created top-level dirs, or leading wildcards (*.md); fall back to workspacePath
+    // or leading wildcards (*.md); fall back to workspacePath
     // while WorkspaceOps.auditTurn enforces exact file-level owned_paths patterns.
     const derivedRoots =
       ownedPaths.length > 0 ? deriveOwnedWritableRoots(trimmedWorkspace, ownedPaths) : null;
@@ -602,6 +603,7 @@ export class WorkerTransport {
     overrides?: { model?: string; modelProvider?: string | null }
   ): Promise<void> {
     if (!member.threadId) return;
+    await prepareOwnedDirectories(member.sandboxMode, member.workspacePath, member.ownedPaths);
     const devInstructions = buildWorkerDeveloperInstructions();
     const model = overrides?.model ?? member.model;
     const modelProvider =
@@ -789,6 +791,7 @@ export class WorkerTransport {
     mcpAllowlist?: string[];
     codexHome?: string;
   }): Promise<{ threadId: string }> {
+    await prepareOwnedDirectories(params.sandbox, params.cwd, params.member.ownedPaths);
     const restrictInheritedCapabilities = params.mcpAllowlist !== undefined;
     const normalizedAllowlist = normalizeMcpAllowlist(params.mcpAllowlist);
     if (params.mcpAllowlist !== undefined) {
