@@ -116,6 +116,7 @@ describe("v0.5.0 optimizations: compact wakeups, post_message piggyback, stall-s
       cwd: tmpDir,
       repoRoot: tmpDir,
       title: "v050 test",
+      bridgeSessionId: "b1",
       coordinatorModel: "gpt-6.2-sol",
       nowMs: 1_000
     });

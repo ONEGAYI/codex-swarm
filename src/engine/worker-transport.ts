@@ -441,8 +441,11 @@ export class WorkerTransport {
         overrides["mcp_servers." + name + ".enabled"] = false;
       }
     }
-    for (const name of restrictCapabilities ? Object.keys(base.plugins ?? {}) : []) {
-      if (!allow.has(name)) overrides["plugins." + name + ".enabled"] = false;
+    for (const name of Object.keys(base.plugins ?? {})) {
+      // Workers already have scoped dynamic tools. Never load the coordinator plugin recursively.
+      if (name === "swarm@swarm-local" || (restrictCapabilities && !allow.has(name))) {
+        overrides["plugins." + name + ".enabled"] = false;
+      }
     }
     if (restrictCapabilities && base.worker_keep_skill_descriptions !== true) {
       overrides["features.omit_skill_descriptions"] = true;

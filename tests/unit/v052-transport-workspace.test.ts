@@ -415,6 +415,18 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     expect(ops.getLatestDiffsForSwarm("ops-1")).toEqual({});
   });
 
+  it("keeps same-name workers independent when two teams share a repository", async () => {
+    const other: CallerContext = {role:"coordinator", codexThreadId:"coord-B", bridgeSessionId:"bridge-2", cwd:repoDir};
+    const [a,b] = await Promise.all([coordCaller, other].map(caller =>
+      manager.handleSwarmTool(caller, {action:"add", name:"dev", brief:"Independent task"})
+    ));
+    if (!("added" in a!) || !("added" in b!)) throw Error("Missing team");
+    expect(a.swarm_id).not.toBe(b.swarm_id);
+    expect(a.added[0]!.thread_id).not.toBe(b.added[0]!.thread_id);
+    await manager.handleSwarmTool(coordCaller, {action:"kill", name:"dev", force:true});
+    expect(store.getMemberByInstanceId(b.swarm_id,b.added[0]!.instance_id)?.phase).toBe("RUNNING");
+  });
+
   it("prevents cross-thread swarm hijacking on the same cwd and excludes other active coordinator threads", async () => {
     const first = await manager.handleSwarmTool(coordCaller, {
       action: "title",

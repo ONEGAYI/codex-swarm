@@ -12,6 +12,8 @@ import { LifecycleManager } from "./engine/lifecycle-manager.js";
 import { MentionRouter } from "./engine/mention-router.js";
 import { workerCaller } from "./engine/worker-transport.js";
 import { WorkspaceManager } from "./engine/workspace-manager.js";
+import { LEASE, Sessions } from "./mcp/sessions.js";
+import { dashboard, panelSnapshot, readPanel, resource } from "./mcp/panel.js";
 import { executeToolCall } from "./mcp/tool-dispatch.js";
 import { MCP_TOOL_DEFINITIONS } from "./mcp/tool-schemas.js";
 import { AppServerClient } from "./protocol/app-server-client.js";
@@ -42,6 +44,7 @@ export interface SwarmMcpServerOptions {
   appServerClient?: IAppServerClient;
   monitorScanIntervalMs?: number;
   enableWebUi?: boolean;
+  deferWebUi?: boolean;
   webPort?: number;
 }
 
@@ -97,12 +100,17 @@ export async function startSwarmMcpServer(
   const stdin = options.stdin ?? process.stdin;
   const stdout = options.stdout ?? process.stdout;
   const env = options.env ?? process.env;
+  const plugin = process.argv.includes("--plugin");
+  if (plugin && (!env.CODEX_SWARM_HOME || !env.CODEX_HOME)) throw new Error("Plugin requires explicit Codex and Swarm storage paths");
   const swarmHome = canonicalizePath(options.swarmHome ?? resolveSwarmHome(env));
   const paths = getSwarmPaths(swarmHome);
   const cwd = canonicalizePath(options.cwd ?? process.cwd());
   const repoRoot = canonicalizePath(options.repoRoot ?? DEFAULT_REPO_ROOT);
   const bridgeSessionId = options.bridgeSessionId ?? randomUUID();
   const codexThreadId = (options.codexThreadId ?? env.CODEX_THREAD_ID)?.trim() || null;
+  const sessions = new Sessions({role:"coordinator", bridgeSessionId, codexThreadId, cwd});
+  const serverInfo = { name: "codex-swarm", version: CODEX_SWARM_VERSION };
+  const capabilities = { tools: { listChanged: false }, resources: {} };
   const enableWebUi = options.enableWebUi ?? true;
 
   for (const dir of [paths.homeDir, paths.swarmsDir, paths.worktreesDir, paths.clonesDir, paths.logsDir]) {
@@ -139,6 +147,7 @@ export async function startSwarmMcpServer(
     workspaces,
     getDaemonBaseUrl: () => baseUrl,
     onSwarmActivated: (swarmId) => {
+      monitor.start();
       activeSessionSwarms.add(swarmId);
       if (enableWebUi) {
         void ensureWebUi()
@@ -160,7 +169,6 @@ export async function startSwarmMcpServer(
     scanIntervalMs: options.monitorScanIntervalMs
   });
   lifecycle.setMonitor(monitor);
-  monitor.start();
 
   rawAppServer.onDynamicToolCall?.(async (call) => {
     const member = store.findMemberByThreadId(call.threadId);
@@ -227,8 +235,8 @@ export async function startSwarmMcpServer(
     return webStartPromise;
   };
 
-  // Start local Web UI eagerly if enabled so first title/add returns a live board_url immediately
-  if (enableWebUi) {
+  // Embedded callers may expect a live URL immediately. CLI catalog probes do not need a port.
+  if (enableWebUi && !options.deferWebUi) {
     await ensureWebUi();
   }
 
@@ -267,13 +275,43 @@ export async function startSwarmMcpServer(
     const { id, method, params = {} } = rpc;
     try {
       switch (method) {
+        case "server/discover": {
+          const meta = params._meta as Record<string, unknown> | undefined;
+          const client = meta?.["io.modelcontextprotocol/clientCapabilities"] as {extensions?: Record<string, unknown>} | undefined;
+          if (client?.extensions?.[LEASE]) sessions.negotiate();
+          send({ id, result: {
+            resultType: "complete", supportedVersions: ["2026-07-28"], ttlMs: 0, cacheScope: "private",
+            serverInfo, capabilities: { ...capabilities, extensions: { [LEASE]: {} } }
+          } });
+          break;
+        }
+        case "codex/connection/open":
+          sessions.open(params.leaseId);
+          send({id, result:{}});
+          break;
+        case "codex/connection/release":
+          sessions.release(params.leaseId);
+          send({id, result:{}});
+          break;
+        case "resources/list":
+          send({id,result:{resources:[resource]}});
+          break;
+        case "resources/templates/list":
+          send({id,result:{resourceTemplates:[]}});
+          break;
+        case "resources/read":
+          if (params.uri !== resource.uri) {
+            send({id,error:{code:-32002,message:"Unknown resource"}});
+          } else {
+            send({id,result:{contents:[{...resource,text:readPanel()}]}});
+          }
+          break;
         case "initialize":
           send({
             id,
             result: {
               protocolVersion: params.protocolVersion ?? "2024-11-05",
-              capabilities: { tools: { listChanged: false } },
-              serverInfo: { name: "codex-swarm", version: CODEX_SWARM_VERSION }
+              capabilities, serverInfo
             }
           });
           break;
@@ -281,13 +319,21 @@ export async function startSwarmMcpServer(
           send({ id, result: {} });
           break;
         case "tools/list":
-          send({ id, result: { tools: MCP_TOOL_DEFINITIONS } });
+          send({ id, result: { tools: [...MCP_TOOL_DEFINITIONS, dashboard] } });
           break;
         case "tools/call": {
           if (id === null || typeof params.name !== "string") {
             send({ id, error: { code: -32600, message: "tools/call requires an id and tool name." } });
             break;
           }
+          const {caller, signal} = sessions.resolve((params._meta ?? {}) as Record<string, unknown>);
+          if (params.name === dashboard.name) {
+            const snapshot = panelSnapshot(store, caller);
+            send({id,result:{content:[{type:"text",text:snapshot.title || "No Swarm in this chat"}],structuredContent:snapshot}});
+            break;
+          }
+          if (plugin) caller.useThreadWorkspace = true;
+          if (enableWebUi && !baseUrl) await ensureWebUi();
           const controller = new AbortController();
           calls.set(id, controller);
           try {
@@ -295,7 +341,7 @@ export async function startSwarmMcpServer(
             let progressStep = 0;
             const result = await executeToolCall(
               lifecycle,
-              { role: "coordinator", bridgeSessionId, codexThreadId, cwd },
+              caller,
               params.name,
               params.arguments ?? {},
               (progress) => {
@@ -307,7 +353,7 @@ export async function startSwarmMcpServer(
                   });
                 }
               },
-              controller.signal,
+              signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
               { errorLogPath }
             );
             send({ id, result });
@@ -382,7 +428,7 @@ function isExecutedDirectly(): boolean {
 }
 
 if (isExecutedDirectly()) {
-  startSwarmMcpServer()
+  startSwarmMcpServer({ deferWebUi: true })
     .then((handle) => {
       const onSignal = (): void => {
         void handle.close().finally(() => process.exit(0));

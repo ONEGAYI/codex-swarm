@@ -33,6 +33,7 @@
     "skills"
   ],
   "scripts": {
+    "build:plugin": "pnpm run build && node scripts/stage-plugin.mjs",
     "sync:protocol": "node scripts/check-protocol-drift.mjs",
     "typecheck": "tsc --noEmit",
     "build": "node scripts/copy-assets.mjs --clean && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",

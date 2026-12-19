@@ -1,0 +1,49 @@
+import fs from "node:fs";
+import type { CallerContext } from "../shared/contracts.js";
+import type { SwarmStore } from "../store/swarm-store.js";
+
+const uri = "ui://swarm/dashboard.html";
+export const resource = {
+  uri,
+  name: "Swarm",
+  mimeType: "text/html;profile=mcp-app",
+  _meta: { ui: { prefersBorder: false } }
+};
+export const dashboard = {
+  name: "swarm_dashboard",
+  title: "Swarm",
+  description: "Open the Swarm side panel for this chat.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  _meta: {
+    ui: { resourceUri: uri, surface: "swarm", visibility: ["app", "model"] },
+    "openai/ui": { entrypoints: [{ type: "thread" }] }
+  }
+};
+export function readPanel() {
+  return fs.readFileSync(new URL("../ui/static/panel.html", import.meta.url), "utf8");
+}
+
+// Read snapshots directly: opening or refreshing the panel is not a heartbeat
+// and must not create a team, advance read cursors or export the Web UI token.
+export function panelSnapshot(store: SwarmStore, caller: Extract<CallerContext, { role: "coordinator" }>) {
+  const current = store.findCoordinatorSwarm(caller, true);
+  if (!current) return { title: "", status: "EMPTY", members: [], messages: [] };
+  const { swarmId, title, status, headSeq } = current;
+  return {
+    title,
+    status,
+    headSeq,
+    members: store.listMembers(swarmId).map((m) => ({ name: m.logicalName, state: m.runState, role: m.role })),
+    messages: store
+      .listMessagesBefore(swarmId, headSeq + 1, 30)
+      .reverse()
+      .map((m) => ({
+        seq: m.seq,
+        author: m.senderName,
+        channel: m.channel,
+        text: m.bodyText.slice(0, 1800),
+        time: m.createdAtMs
+      }))
+  };
+}
