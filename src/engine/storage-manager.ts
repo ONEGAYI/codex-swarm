@@ -16,6 +16,8 @@ type Plan = {
   id: string;
   scope: Scope;
   title: string;
+  projectPath: string;
+  originId: string | null;
   revision: number;
   messages: number;
   workspaces: (WorkspaceTarget & { bytes: number; files: number; instance: string })[];
@@ -23,7 +25,13 @@ type Plan = {
   bytes: number;
 };
 type Ticket = { owner: string; expires: number; plan: Plan };
-type IndexRow = { id: string; rollout_path: string; cwd: string; attached_thread_parent_id: string | null };
+type IndexRow = {
+  archived: number;
+  id: string;
+  rollout_path: string;
+  cwd: string;
+  attached_thread_parent_id: string | null;
+};
 const entries = (dir: string) =>
   fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()
     ? fs
@@ -86,7 +94,7 @@ export class StorageManager {
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       const rows = db
-        .prepare("SELECT id, rollout_path, cwd, attached_thread_parent_id FROM threads")
+        .prepare("SELECT id, rollout_path, cwd, attached_thread_parent_id, archived FROM threads")
         .all() as unknown as IndexRow[];
       return new Map(rows.map((r) => [r.id, r]));
     } finally {
@@ -153,8 +161,19 @@ export class StorageManager {
       if (!locked && (protectedUntil === -1 || protectedUntil > Date.now()))
         locked =
           protectedUntil === -1 ? "永久保留" : "保留至 " + new Date(protectedUntil).toLocaleDateString("zh-CN");
+      // Discover by the plugin registry. An archived/missing chat is metadata, never a prerequisite.
+      const projectPath = team.repoRoot ?? team.cwd;
+      const originId = team.coordinatorThreadId;
+      const origin = originId && index?.get(originId);
+      const originState =
+        !index || !originId ? "unknown" : !origin ? "missing" : origin.archived ? "archived" : "present";
+      const projectMissing = !(await fs.promises.stat(projectPath).catch(() => null))?.isDirectory();
       teams.push({
         id,
+        projectPath,
+        originId,
+        originState,
+        projectMissing,
         protectedUntil,
         title: team.title,
         status: team.status,
@@ -279,6 +298,8 @@ export class StorageManager {
       id,
       scope,
       title: team.title,
+      projectPath: team.repoRoot ?? team.cwd,
+      originId: team.coordinatorThreadId,
       revision: team.updatedAtMs,
       messages: team.headSeq,
       workspaces,

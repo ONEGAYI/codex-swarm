@@ -27,6 +27,11 @@ const save = (threadId, text) =>
   });
 try {
   await host.start();
+  const origin = path.join(home, "old-project"),
+    other = path.join(home, "new-project");
+  fs.mkdirSync(origin);
+  fs.mkdirSync(other);
+  options.cwd = origin;
   const main = (await rpc("thread/start", options)).thread.id;
   await save(main, "Test chat");
   const template = (await rpc("thread/start", options)).thread.id;
@@ -43,8 +48,8 @@ try {
   const swarmId = "offline";
   store.createSwarm({
     swarmId,
-    cwd: home,
-    repoRoot: null,
+    cwd: origin,
+    repoRoot: origin,
     coordinatorModel: "offline",
     coordinatorThreadId: main
   });
@@ -58,21 +63,32 @@ try {
     model: "offline",
     sandboxMode: "read-only",
     workspaceMode: "inherit",
-    workspacePath: home
+    workspacePath: origin
   });
   store.updateMemberRuntime(swarmId, "coordinator#1", { runState: "stopped" });
   store.setSwarmStatus(swarmId, "COMPLETED");
-  const plan = await storage.preview("test", swarmId, "history");
+  await rpc("thread/archive", { threadId: main });
+  const second = (await rpc("thread/start", { ...options, cwd: other })).thread.id;
+  await save(second, "Other project");
+  fs.renameSync(origin, origin + ".moved");
+  const scan = await storage.scan();
+  assert.equal(scan.teams[0].originState, "archived");
+  assert.equal(scan.teams[0].projectMissing, true);
+  const plan = await storage.preview(second, swarmId, "history");
   assert.deepEqual(
     plan.threads.map((t) => t.id),
     [worker, template]
   );
-  const result = await storage.confirm("test", plan.token);
+  const result = await storage.confirm(second, plan.token);
   assert.equal(result.threads, 2);
   assert.equal(store.getSwarm(swarmId).coordinatorThreadId, main);
   assert.ok(fs.existsSync((await rpc("thread/read", { threadId: main, includeTurns: false })).thread.path));
+  assert.ok(fs.existsSync((await rpc("thread/read", { threadId: second, includeTurns: false })).thread.path));
   for (const t of plan.threads) assert.ok(!fs.existsSync(t.file));
-  console.log("PASS: native worker and template deleted; coordinator and team retained", result);
+  console.log(
+    "PASS: from another project after archiving the source chat and moving its folder, native worker and template deleted; coordinator and team retained",
+    result
+  );
 } finally {
   await host.close();
   store.close();

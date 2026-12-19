@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
@@ -284,4 +285,73 @@ it("blocks late registration of a foreign worker as a coordinator", async () => 
   });
   await expect(preview("history")).rejects.toThrow(/主聊天/);
   expect(deleted).toEqual([]);
+});
+
+it("finds archived and missing origins from a different session, without attaching or touching the active namesake", async () => {
+  const { store, service, swarmId, repo, home, dir, deleted, file } = await setup();
+  const other = path.join(home, "other", "project");
+  fs.mkdirSync(other, { recursive: true });
+  store.setSwarmStatus(swarmId, "ARCHIVED");
+  store.createSwarm({
+    swarmId: "another",
+    coordinatorThreadId: "new",
+    coordinatorModel: "mock",
+    repoRoot: other,
+    cwd: other
+  });
+  const db = new DatabaseSync(path.join(home, "state_5.sqlite"));
+  try {
+    db.exec(
+      "CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT,cwd TEXT,attached_thread_parent_id TEXT,archived INTEGER)"
+    );
+    for (const id of ["main", "template", "worker", "new"])
+      db.prepare("INSERT INTO threads VALUES(?,?,?,?,?)").run(
+        id,
+        file(id),
+        id === "new" ? other : repo,
+        id === "worker" ? "template" : null,
+        id === "main" ? 1 : 0
+      );
+    const list = (await service.scan()).teams;
+    expect(list.find((t) => t.id === swarmId)).toMatchObject({
+      projectPath: repo,
+      originId: "main",
+      originState: "archived",
+      status: "ARCHIVED",
+      locked: ""
+    });
+    expect(list.find((t) => t.id === "another")).toMatchObject({
+      projectPath: other,
+      originState: "present",
+      status: "ACTIVE"
+    });
+    const plan = await service.preview("second", swarmId, "workspace");
+    expect(plan).toMatchObject({ projectPath: repo, originId: "main" });
+    await expect(service.confirm("third", plan.token)).rejects.toThrow();
+    await service.confirm("second", plan.token);
+    expect(fs.existsSync(dir)).toBe(false);
+    db.exec("DELETE FROM threads WHERE id='main'");
+    fs.renameSync(repo, repo + ".moved");
+    expect((await service.scan()).teams.find((t) => t.id === swarmId)).toMatchObject({
+      originState: "missing",
+      projectMissing: true
+    });
+    await service.confirm("second", (await service.preview("second", swarmId, "all")).token);
+    expect(deleted).toEqual(["worker", "template"]);
+    expect(store.getSwarm("another")?.status).toBe("ACTIVE");
+    expect(store.getSwarm(swarmId)).toBeNull();
+  } finally {
+    db.close();
+  }
+});
+it("does not substitute the current repository if a former project path is missing", async () => {
+  const { store, service, swarmId, repo, dir, deleted } = await setup();
+  fs.renameSync(repo, repo + ".moved");
+  const old = (await service.scan()).teams.find((t) => t.id === swarmId);
+  expect(old?.projectMissing).toBe(true);
+  await expect(service.preview("other-chat", swarmId, "workspace")).rejects.toThrow(/原项目/);
+  await expect(service.preview("other-chat", swarmId, "all")).rejects.toThrow(/原项目/);
+  expect(fs.existsSync(dir)).toBe(true);
+  expect(deleted).toEqual([]);
+  expect(store.getSwarm(swarmId)).toBeTruthy();
 });

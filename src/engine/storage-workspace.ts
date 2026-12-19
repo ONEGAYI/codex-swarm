@@ -80,8 +80,9 @@ export async function inspectGit(
   const dir = ownedDir(home, team.swarmId, m);
   if (!dir) return null;
   const repo = team.repoRoot;
+  if (!repo || !fs.existsSync(repo))
+    throw Error("原项目目录不可用，无法核验独立工作区是否已合并。请先恢复原仓库路径：" + (repo ?? team.cwd));
   if (
-    !repo ||
     same(dir, repo) ||
     !same(canonicalizePath(await git(repo, "rev-parse", "--show-toplevel")), repo) ||
     !same(canonicalizePath(await git(dir, "rev-parse", "--show-toplevel")), dir)

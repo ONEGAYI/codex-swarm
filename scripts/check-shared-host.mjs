@@ -193,7 +193,20 @@ try {
     assert.notEqual(third.swarm_id, first.swarm_id);
     assert.notEqual(third.swarm_id, second.swarm_id);
     assert.equal(fs.realpathSync((await status(c)).members[0].workspace_path), fs.realpathSync(other));
+    await call(c, "post_message", { kind: "done", text: "Completed test team" });
     await rpc("thread/archive", { threadId: c });
+    const archived = (await call(b, "swarm_storage")).teams.find(t => t.id === third.swarm_id);
+    assert.equal(archived.originState, "archived");
+    assert.equal(archived.originId, c);
+    assert.equal(archived.locked, "");
+    const preview = await call(b, "swarm_storage", { id: third.swarm_id, scope: "all" });
+    assert.equal(fs.realpathSync(preview.projectPath), fs.realpathSync(other));
+    await assert.rejects(call(a, "swarm_cleanup", {token: preview.token}), /失效/);
+    const cleaned = await call(b, "swarm_cleanup", {token: preview.token});
+    assert.equal(cleaned.boardRemoved, true);
+    assert.equal((await status(b)).swarm_id, second.swarm_id);
+    assert.equal((await call(b, "swarm_storage")).teams.some(t => t.id === third.swarm_id), false);
+    console.log("PASS: B cleaned C after C was archived, A cannot reuse the token, B retains its own team");
   }
   const calls = events().filter((e) => e.method === "tools/call");
   assert.equal(new Set(calls.map((e) => e.pid)).size, 1);
