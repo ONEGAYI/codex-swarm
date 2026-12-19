@@ -70,6 +70,23 @@ it("isolates leases, rejects stale identities and serves the native thread panel
     const result = (await rpc("resources/read", { uri, _meta: a })).result;
     expect(result.contents[0]).toMatchObject({ uri, mimeType: "text/html;profile=mcp-app" });
     expect(result.contents[0].text).toContain("ui/initialize");
+    const management = (await rpc("tools/list", {})).result.tools.filter((t: { name: string }) =>
+      ["swarm_storage", "swarm_cleanup", "swarm_protect"].includes(t.name)
+    );
+    expect(management).toHaveLength(3);
+    for (const def of management) expect(def._meta.ui.visibility).toEqual(["app"]);
+    expect(
+      management.find((d: { name: string }) => d.name === "swarm_cleanup").annotations.destructiveHint
+    ).toBe(true);
+    async function storage(name: string, args: object) {
+      return (await rpc("tools/call", { name, arguments: args, _meta: a })).result;
+    }
+    const scan = (await storage("swarm_storage", {})).structuredContent;
+    expect(scan.teams[0].locked).toBeTruthy();
+    expect(JSON.stringify(scan)).not.toContain("uiToken");
+    expect((await storage("swarm_storage", { id: scan.teams[0].id, scope: "all" })).isError).toBe(true);
+    expect((await storage("swarm_cleanup", { id: scan.teams[0].id, force: true })).isError).toBe(true);
+    expect(result.contents[0].text).toContain("存储管理");
     await rpc("codex/connection/release", { leaseId: "a" });
     expect((await tool({ action: "status" }, a)).error).toBeTruthy();
     expect((await tool({ action: "status" }, b)).error).toBeUndefined();

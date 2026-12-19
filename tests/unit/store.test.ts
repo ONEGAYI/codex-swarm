@@ -41,14 +41,20 @@ describe("store/SwarmStore WAL projection", () => {
 
     expect(fs.existsSync(path.join(tmpDir, "swarms"))).toBe(false);
     const db = new DatabaseSync(path.join(tmpDir, "state.sqlite"), { readOnly: true });
-    expect(
-      db
-        .prepare("SELECT name FROM sqlite_master WHERE type = ? ORDER BY name")
-        .all("table")
-        .map((row) => row.name)
-    ).toEqual(["channel_events", "channels", "members", "message_mentions", "messages", "monitor_alerts", "swarms"]);
-    expect(db.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
-    db.close();
+    try {
+      expect(
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type = ? ORDER BY name")
+          .all("table")
+          .map((row) => row.name)
+      ).toEqual([
+        "channel_events", "channels", "members", "message_mentions", "messages", "monitor_alerts",
+        "storage_protection", "swarms"
+      ]);
+      expect(db.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
+    } finally {
+      db.close();
+    }
     const reloaded = new SwarmStore(path.join(tmpDir, "state.sqlite"), { readOnly: true });
     expect(reloaded.getSwarm("swarm-1")).toEqual(swarm);
     expect(reloaded.listMembers("swarm-1")).toEqual([coordinator]);

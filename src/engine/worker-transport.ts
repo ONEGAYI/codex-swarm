@@ -211,7 +211,7 @@ function capInjectableHistoryItems(
   return [firstUser, ...tail];
 }
 
-function isSyntheticRolloutUserText(text: string): boolean {
+export function isSyntheticRolloutUserText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return true;
   if (/^# AGENTS\.md instructions\b/.test(trimmed) && trimmed.includes("<INSTRUCTIONS>")) {

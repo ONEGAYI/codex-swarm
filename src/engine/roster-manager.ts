@@ -1519,6 +1519,7 @@ export class RosterManager {
     const swarm = this.deps.store.getSwarm(swarmId);
     if (!swarm) throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarmId}" does not exist.`, { swarmId });
 
+    this.deps.store.assertNotProtected(swarmId);
     const allMembers = this.deps.store.listMembers(swarmId, { includeKilled: true });
     const activeWorkers = allMembers.filter(
       (m) => m.role === "worker" && m.phase === "RUNNING" && m.runState === "working"

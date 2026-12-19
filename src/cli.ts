@@ -421,6 +421,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
         let hasWorkerThreads = false;
         const inspectStore = new SwarmStore(paths.sqlitePath, { readOnly: true });
         try {
+          inspectStore.assertNotProtected(swarmId);
           swarm = inspectStore.getSwarm(swarmId);
           if (swarm) {
             const allMembers = inspectStore.listMembers(swarmId, { includeKilled: true });

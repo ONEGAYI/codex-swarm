@@ -1,0 +1,96 @@
+// Offline, disposable Codex profile. Never accept real thread IDs or workspaces as input.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { AppServerClient } from "../dist/protocol/app-server-client.js";
+import { SwarmStore } from "../dist/store/swarm-store.js";
+import { StorageManager } from "../dist/engine/storage-manager.js";
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-storage-host-"));
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CODEX_|OPENAI_)/i.test(k)));
+env.CODEX_HOME = home;
+const host = new AppServerClient({ env, cwd: home, codexBin: process.argv[2] || "codex" });
+const store = new SwarmStore(path.join(home, "swarm.sqlite"));
+const storage = new StorageManager(store, host, home, home);
+const options = {
+  cwd: home,
+  ephemeral: false,
+  approvalPolicy: "never",
+  sandbox: "read-only",
+  historyMode: "paginated"
+};
+const rpc = (method, p) => host.request(method, p);
+const save = (threadId, text) =>
+  rpc("thread/inject_items", {
+    threadId,
+    items: [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }]
+  });
+try {
+  await host.start();
+  const origin = path.join(home, "old-project"),
+    other = path.join(home, "new-project");
+  fs.mkdirSync(origin);
+  fs.mkdirSync(other);
+  options.cwd = origin;
+  const main = (await rpc("thread/start", options)).thread.id;
+  await save(main, "Test chat");
+  const template = (await rpc("thread/start", options)).thread.id;
+  await save(template, "Codex Swarm worker template.");
+  const worker = (
+    await rpc("thread/fork", { ...options, threadId: template, attachToSource: true, excludeTurns: true })
+  ).thread.id;
+  await save(worker, "Test worker");
+  for (const threadId of [main, template, worker]) {
+    const { thread } = await rpc("thread/read", { threadId, includeTurns: false });
+    assert.ok(fs.realpathSync(thread.path).startsWith(fs.realpathSync(home) + path.sep));
+    await rpc("thread/unsubscribe", { threadId });
+  }
+  const swarmId = "offline";
+  store.createSwarm({
+    swarmId,
+    cwd: origin,
+    repoRoot: origin,
+    coordinatorModel: "offline",
+    coordinatorThreadId: main
+  });
+  store.setWorkerTemplateThread(swarmId, template);
+  store.addMember({
+    swarmId,
+    logicalName: "dev",
+    threadId: worker,
+    parentInstanceId: "coordinator#1",
+    runState: "stopped",
+    model: "offline",
+    sandboxMode: "read-only",
+    workspaceMode: "inherit",
+    workspacePath: origin
+  });
+  store.updateMemberRuntime(swarmId, "coordinator#1", { runState: "stopped" });
+  store.setSwarmStatus(swarmId, "COMPLETED");
+  await rpc("thread/archive", { threadId: main });
+  const second = (await rpc("thread/start", { ...options, cwd: other })).thread.id;
+  await save(second, "Other project");
+  fs.renameSync(origin, origin + ".moved");
+  const scan = await storage.scan();
+  assert.equal(scan.teams[0].originState, "archived");
+  assert.equal(scan.teams[0].projectMissing, true);
+  const plan = await storage.preview(second, swarmId, "history");
+  assert.deepEqual(
+    plan.threads.map((t) => t.id),
+    [worker, template]
+  );
+  const result = await storage.confirm(second, plan.token);
+  assert.equal(result.threads, 2);
+  assert.equal(store.getSwarm(swarmId).coordinatorThreadId, main);
+  assert.ok(fs.existsSync((await rpc("thread/read", { threadId: main, includeTurns: false })).thread.path));
+  assert.ok(fs.existsSync((await rpc("thread/read", { threadId: second, includeTurns: false })).thread.path));
+  for (const t of plan.threads) assert.ok(!fs.existsSync(t.file));
+  console.log(
+    "PASS: from another project after archiving the source chat and moving its folder, native worker and template deleted; coordinator and team retained",
+    result
+  );
+} finally {
+  await host.close();
+  store.close();
+  fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+}
