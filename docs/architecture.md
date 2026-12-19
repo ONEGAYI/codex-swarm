@@ -30,9 +30,11 @@ src/
 │   ├── deterministic-monitor.ts    # Zero-token stall, unanswered mention, compaction, & cycle detector
 │   ├── lifecycle-manager.ts        # High-level orchestrator facade wiring store, transport, monitor, & workspaces
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
+│   ├── owned-directories.ts        # Windows lease directory creation, preflight and identity checks
 │   ├── roster-manager.ts           # Worker spawn (fork/cold), batch add, model hot-swap, & cascade kill
 │   ├── turn-driver.ts              # Turn execution, streaming deltas/diffs, compaction/quota handling
 │   ├── wakeup-scheduler.ts         # Micro-batched debounced mention wakeups & coordinator wait notifications
+│   ├── windows-directory-access.ts # Windows-only read-only check for READ_CONTROL and WRITE_DAC
 │   ├── worker-transport.ts         # Codex thread/fork/resume config, sandbox policy, & Adversarial Verifier prompt
 │   ├── workspace-manager.ts        # inherit leases, share worktrees + dependency junctions, branch clones, batch merge
 │   └── workspace-ops.ts            # Per-turn fileChange & diff auditing against owned_paths leases
@@ -65,6 +67,8 @@ src/
   - When `worker_mcp_allowlist`, `CODEX_SWARM_WORKER_MCP_ALLOWLIST`, or member `mcp_allowlist` is set, only allowlisted entries stay enabled and built-in `multi_agent` is disabled.
   - Passing `skills: [...]` resolves installed skill metadata via `skills/list` and attaches native `SkillUserInput` items on the initial turn.
 - **Parking & Resumption**: Workers do not call `swarm_wait`. When a worker finishes its turn, it transitions to `waiting` (`RUNNING` phase, zero token burn) and wakes via `turn/start` on the next `@mention`. If a worker was evicted/stopped (`thread/unsubscribe`), the next wakeup calls `thread/resume` and re-injects sandbox, `cwd`, and `developerInstructions`.
+
+The shared path planner keeps explicit directory markers when storing leases. For Windows `workspace-write` workers with leases, the host prepares the directories and probes the effective sandbox roots before fork/resume. Node's write-access check cannot establish DACL access, so the Windows adapter uses system Windows PowerShell to open and close a directory handle with the access mask required by sandbox setup. It never writes an ACL. The transport verifies directory identity again before sending the policy. A failed preflight retains the worker generation and its workspace for inspection.
 
 ---
 

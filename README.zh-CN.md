@@ -115,6 +115,7 @@ flowchart LR
   - `workspace: "inherit"` + `owned_paths`：添加成员时检测 glob 租约重叠（`OWNED_PATHS_CONFLICT`），收窄沙箱 `writableRoots`，并在每轮结束后审计 `fileChange` 与工作区 diff。
   - `workspace: "share"`：在 `~/.codex-swarm/worktrees/` 下创建独立 Git worktree，并自动为已被 Git 忽略的 `node_modules`、`.venv`、`venv` 创建目录联接（Windows Junction / POSIX Symlink）。
   - `workspace: "branch"`：使用 `git clone --no-hardlinks` 创建完全独立的 Git 仓库副本。
+  - **Windows 启动检查**：在 `workspace-write` 下使用 `scratch/pilot/` 或 `scratch/pilot/**` 等仓库相对路径。派生或恢复线程前，宿主会补建目录，并通过系统 Windows PowerShell 检查沙箱所需的目录权限。预检失败时请核对报错路径，Swarm 保留已有成果，不改权限。创建新工作空间不会覆盖同名工作树或分支。
 - **批量原语与对抗式验收**：支持批量 `add{members}`、批量门禁 `merge{names, acceptance_cmd}`（冲突或验收失败时自动原子回滚至 `preBatchHead`）以及批量 `kill{names | all_workers}`。名为 `verifier`、`reviewer`、`auditor`、`scout`、`inspector`、`attacker` 的成员默认以 `sandbox: "read-only"` 启动，并自动注入对抗式验证协议。
 - **零 Token 确定性巡检与原位热切模**：`DeterministicMonitor` 自动监测上下文压缩退化（`compaction_count > 2`）、`[quota]` 限流、未处理消息、未回复 `@mention` 以及等待环（`[stall]`），并支持通过 `thread/settings/update` 原位热切换模型（已停止线程自动回退 `thread/resume`）。
 

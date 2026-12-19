@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { SwarmError } from "./errors.js";
 
 export const ALLOWED_FRAME_EXTENSIONS = new Set([
   ".png",
@@ -202,57 +203,51 @@ export function hasPathTraversal(rawPath: string): boolean {
   return segments.includes("..");
 }
 
-/**
- * Derive concrete repo-relative writable directory roots when every owned_paths
- * pattern can be bounded to a directory subtree under workspacePath.
- * Returns null if any pattern targets the repo root or uses a leading wildcard.
- */
+// Unlike a path to a changed file, a lease with a trailing slash promises a
+// directory even before it exists. Validate rooted input before stripping separators.
+export function normalizeOwnedPattern(pattern: string): string {
+  const raw = pattern.trim().replace(/\\/g, "/");
+  if (path.win32.isAbsolute(raw) || /^[a-z]:/i.test(raw) || raw.includes("\0") || hasPathTraversal(raw)) {
+    throw new SwarmError("INVALID_NAME", `Expected a repository-relative owned_paths pattern: "${pattern}".`, {
+      pattern
+    });
+  }
+  const norm = normalizeRepoRelativePath(raw);
+  return norm && raw.endsWith("/") ? norm + "/" : norm;
+}
+
+// Keep only complete directory components: src/report-*.md is under src,
+// not an instruction to create a new directory named report-.
+export function ownedDirectoryPlan(pattern: string) {
+  const normalized = normalizeOwnedPattern(pattern);
+  const parts = normalizeRepoRelativePath(normalized).split("/");
+  if (isWildcardPattern(normalized)) {
+    const wildcard = parts.findIndex((part) => /[*?[\]{}]/.test(part));
+    return { dirs: parts.slice(0, wildcard) };
+  }
+  if (normalized.endsWith("/")) return { dirs: parts };
+  const literal = parts.pop();
+  return { dirs: parts, literal };
+}
+
+/** A null result denotes the existing workspace-wide fallback for root files or globs. */
 export function deriveOwnedWritableRoots(
   workspacePath: string,
   ownedPaths: readonly string[]
 ): string[] | null {
-  if (ownedPaths.length === 0) {
-    return null;
-  }
-  const dirs = new Set<string>();
+  const roots = new Set<string>();
   for (const raw of ownedPaths) {
-    if (hasPathTraversal(raw)) {
-      return null;
+    if (hasPathTraversal(raw)) return null;
+    const { dirs, literal } = ownedDirectoryPlan(raw);
+    let dir = path.resolve(workspacePath, ...dirs);
+    if (literal) {
+      const leaf = path.join(dir, literal);
+      if (!isPathWithinRoots(leaf, [workspacePath])) return null;
+      if (fs.statSync(leaf, { throwIfNoEntry: false })?.isDirectory()) dir = leaf;
     }
-    const norm = normalizeRepoRelativePath(raw);
-    if (!norm || norm.startsWith("*") || norm.startsWith("?")) {
-      return null;
-    }
-    const prefix = extractStaticPrefix(norm);
-    if (!prefix) {
-      return null;
-    }
-    const resolved = path.resolve(workspacePath, prefix);
-    if (!isPathWithinRoots(resolved, [workspacePath])) {
-      return null;
-    }
-    // If prefix points to a file (not existing dir and has extension or non-wildcard file),
-    // use its parent directory only if it's still strictly inside workspacePath (not workspace root itself).
-    let dirCandidate = resolved;
-    const isWildcard = isWildcardPattern(norm);
-    if (!isWildcard) {
-      try {
-        if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-          dirCandidate = resolved;
-        } else {
-          dirCandidate = path.dirname(resolved);
-        }
-      } catch {
-        dirCandidate = path.dirname(resolved);
-      }
-    }
-    if (
-      !isPathWithinRoots(dirCandidate, [workspacePath]) ||
-      normalizeForComparison(dirCandidate) === normalizeForComparison(workspacePath)
-    ) {
-      return null;
-    }
-    dirs.add(dirCandidate);
+    if (!isPathWithinRoots(dir, [workspacePath]) ||
+        normalizeForComparison(dir) === normalizeForComparison(workspacePath)) return null;
+    roots.add(dir);
   }
-  return dirs.size > 0 ? [...dirs] : null;
+  return roots.size ? [...roots] : null;
 }
