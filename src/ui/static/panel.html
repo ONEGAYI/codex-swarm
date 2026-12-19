@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Swarm</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: #202527;
+      --muted: #646d72;
+      --line: #e4e7e9;
+      --accent: #087560;
+      --soft: #e4f6ec;
+      --paper: white;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ink: #e7ebee;
+        --muted: #a0a9ae;
+        --line: #373c40;
+        --accent: #7ee1b6;
+        --soft: #153d31;
+        --paper: #1e2022;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--paper);
+      font:
+        14px/1.55 system-ui,
+        "Microsoft Yahei",
+        sans-serif;
+      overflow-wrap: anywhere;
+    }
+    header {
+      padding: 16px 18px 0;
+      position: sticky;
+      top: 0;
+      background: var(--paper);
+      border-bottom: 1px solid var(--line);
+      z-index: 1;
+    }
+    .row,
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .row span:last-child {
+      margin-left: auto;
+    }
+    strong {
+      font-size: 16px;
+      letter-spacing: -0.35px;
+    }
+    small,
+    time,
+    .meta {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    h1 {
+      font-size: 19px;
+      line-height: 1.4;
+      margin: 18px 0 9px;
+      font-weight: 630;
+    }
+    button {
+      font: inherit;
+      background: transparent;
+      color: inherit;
+      border: 0;
+      cursor: pointer;
+      padding: 6px;
+    }
+    button:hover {
+      color: var(--accent);
+    }
+    #refresh {
+      line-height: 0;
+    }
+    #state {
+      font-size: 12px;
+      border-radius: 6px;
+      padding: 2px 7px;
+      background: var(--soft);
+      color: var(--accent);
+    }
+    nav {
+      gap: 20px;
+      margin-top: 10px;
+    }
+    nav button {
+      color: var(--muted);
+      border-bottom: 2px solid transparent;
+      padding: 9px 0;
+    }
+    button[aria-pressed="true"] {
+      color: var(--ink);
+      font-weight: 600;
+      border-color: var(--accent);
+    }
+    main {
+      padding: 0 18px;
+    }
+    article {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    article:last-child {
+      border: 0;
+    }
+    article p {
+      margin: 6px 0 0;
+      white-space: pre-wrap;
+    }
+    time {
+      margin-left: auto;
+      white-space: nowrap;
+    }
+    #notice {
+      margin: 12px 18px;
+      color: var(--muted);
+    }
+    #feed[hidden],
+    #team[hidden],
+    #notice:empty {
+      display: none;
+    }
+    mark {
+      background: var(--soft);
+      color: var(--accent);
+      border-radius: 4px;
+      padding: 0 2px;
+    }
+  </style>
+  <header>
+    <div class="row">
+      <svg
+        width="24"
+        height="24"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        style="color: var(--accent)"
+        aria-hidden="true"
+      >
+        <path d="M12 2 17 5v6l-5 3-5-3V5zM7 11l-5 3v5l5 3 5-3v-5m5-3 5 3v5l-5 3-5-3" />
+      </svg>
+      <strong>Swarm</strong><span id="state">连接中</span>
+      <time id="stamp"></time>
+      <button id="refresh" aria-label="刷新看板" title="刷新看板">
+        <svg
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M21 4v6h-6M3 20v-6h6M5 8a8 8 0 0 1 14-1l2 3m-18 4 2 3a8 8 0 0 0 14-1" />
+        </svg>
+      </button>
+    </div>
+    <h1 id="title">当前会话</h1>
+    <div class="meta" id="summary"></div>
+    <nav>
+      <button id="boardTab" aria-pressed="true">消息</button
+      ><button id="teamTab" aria-pressed="false">成员</button>
+    </nav>
+  </header>
+  <div id="notice" role="status"></div>
+  <main>
+    <section id="feed"></section>
+    <section id="team" hidden></section>
+  </main>
+  <script>
+    const el = (id) => document.getElementById(id);
+    const set = (id, value) => (el(id).textContent = value);
+    const states = { working: "工作中", waiting: "等待中", stopped: "已停止", killed: "已结束", idle: "空闲" };
+    const time = (ms) =>
+      new Date(ms).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    function node(tag, text, cls = "") {
+      const n = document.createElement(tag);
+      n.className = cls;
+      n.textContent = text;
+      return n;
+    }
+    function tab(team) {
+      el("boardTab").setAttribute("aria-pressed", String(!team));
+      el("teamTab").setAttribute("aria-pressed", String(team));
+      el("team").hidden = !team;
+      el("feed").hidden = team;
+    }
+    el("boardTab").onclick = () => tab(false);
+    el("teamTab").onclick = () => tab(true);
+    let previous;
+    function render(data) {
+      if (!data?.members || !data?.messages) return;
+      set("stamp", time(Date.now()) + " 更新");
+      const empty = data.status === "EMPTY";
+      set("notice", empty ? "在当前聊天中使用 $swarm 发起任务，成员和消息会显示在这里。" : "");
+      const key = JSON.stringify(data);
+      if (key === previous) return;
+      previous = key;
+      set("state", empty ? "未启动" : data.status === "ACTIVE" ? "运行中" : "已结束");
+      set("title", data.title || "当前会话");
+      const working = data.members.filter((m) => m.state === "working").length;
+      set(
+        "summary",
+        empty ? "" : working + " 人工作中 · " + data.members.length + " 名成员 · " + data.headSeq + " 条消息"
+      );
+      el("team").replaceChildren(
+        ...data.members.map((m) => {
+          const row = node("article", "", "row");
+          row.append(
+            node("b", m.name),
+            node("small", m.role === "coordinator" ? "协调者" : "成员"),
+            node("span", states[m.state] || m.state)
+          );
+          return row;
+        })
+      );
+      el("feed").replaceChildren(
+        ...data.messages.map((m) => {
+          const entry = node("article", ""),
+            row = node("div", "", "row"),
+            body = node("p", "");
+          row.append(
+            node("b", m.author),
+            node("small", "#" + m.seq + " · " + m.channel),
+            node("time", time(m.time))
+          );
+          for (const part of m.text.split(/(@[\w#-]+)/g))
+            body.append(part.startsWith("@") ? node("mark", part) : part);
+          entry.append(row, body);
+          return entry;
+        })
+      );
+      if (!empty && !data.messages.length) el("feed").append(node("p", "等待第一条消息。", "meta"));
+      if (data.headSeq > data.messages.length)
+        el("feed").append(node("p", "显示最近 " + data.messages.length + " 条消息", "meta"));
+    }
+    let ready = false,
+      id = 0,
+      pending = 0,
+      last = 0;
+    const send = (msg) => parent.postMessage({ jsonrpc: "2.0", ...msg }, "*");
+    function refresh() {
+      if (!ready || document.hidden || (pending && Date.now() - last < 12000)) return;
+      last = Date.now();
+      pending = ++id;
+      send({ id, method: "tools/call", params: { name: "swarm_dashboard", arguments: {} } });
+    }
+    function connect() {
+      send({
+        id: ++id,
+        method: "ui/initialize",
+        params: {
+          appInfo: { name: "Swarm", version: "1.0.0" },
+          appCapabilities: {},
+          protocolVersion: "2026-01-26"
+        }
+      });
+    }
+    window.addEventListener("message", (event) => {
+      const m = event.data;
+      if (event.source !== parent || m?.jsonrpc !== "2.0") return;
+      if (m.method === "ui/notifications/tool-result") {
+        render(m.params?.structuredContent);
+        return;
+      }
+      if (m.method === "ui/resource-teardown") {
+        ready = false;
+        send({ id: m.id, result: {} });
+        return;
+      }
+      if (m.method || m.id !== id) return;
+      if (!ready) {
+        if (m.error) {
+          set("notice", "连接失败，点击刷新重试。");
+          return;
+        }
+        ready = true;
+        send({ method: "ui/notifications/initialized", params: {} });
+        refresh();
+      } else if (m.id === pending) {
+        pending = 0;
+        if (!m.result?.structuredContent) set("notice", "暂时无法刷新，稍后重试。");
+        else render(m.result.structuredContent);
+      }
+    });
+    el("refresh").onclick = () => (ready ? refresh() : connect());
+    document.addEventListener("visibilitychange", refresh);
+    setInterval(refresh, 5000);
+    connect();
+  </script>
+</html>

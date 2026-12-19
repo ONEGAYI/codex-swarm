@@ -2,6 +2,8 @@
 
 English | [简体中文](./README.zh-CN.md)
 
+> Fork preview: see the [shared host and sidebar guide (Chinese)](docs/shared-host.zh-CN.md) for isolated verification. The upstream installer below changes the current Codex registration.
+
 [![CI](https://github.com/Anthemy/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/Anthemy/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Version](https://img.shields.io/badge/version-v0.6.0-0F766E.svg)](./CHANGELOG.md)

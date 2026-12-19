@@ -53,7 +53,7 @@ class MockAppServer implements IAppServerClient {
     node_repl: {},
     extra_tool: {}
   };
-  public plugins: Record<string, unknown> = { "browser@openai-bundled": {} };
+  public plugins: Record<string, unknown> = { "swarm@swarm-local": {}, "browser@openai-bundled": {} };
   public failConfigReadRemaining = 0;
   public failTurnsList = false;
   public failInjectItemsError: Error | null = null;
@@ -660,6 +660,7 @@ describe("v0.4.1 transport, spec replay fork, sibling KV cache, and worker capab
     expect(plainCfg).not.toHaveProperty("mcp_servers.node_repl.enabled");
     expect(plainCfg).not.toHaveProperty("mcp_servers.extra_tool.enabled");
     expect(plainCfg).not.toHaveProperty("plugins.browser@openai-bundled.enabled");
+    expect(plainCfg["plugins.swarm@swarm-local.enabled"]).toBe(false);
     expect(plainCfg["mcp_servers.swarm.enabled"]).toBe(false);
     expect(plainCfg["mcp_servers.swarm_direct.enabled"]).toBe(false);
     const settingsCalls = appServer.calls.filter((call) => call.method === "thread/settings/update");

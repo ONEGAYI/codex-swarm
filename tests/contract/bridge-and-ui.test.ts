@@ -96,7 +96,7 @@ describe("Single-process stdio MCP server (dist/mcp-server.js)", () => {
         };
       };
       const toolNames = (listRes.result?.tools ?? []).map((t) => t.name).sort();
-      expect(toolNames).toEqual(["post_message", "read_board", "swarm", "swarm_wait"]);
+      expect(toolNames).toEqual(["post_message", "read_board", "swarm", "swarm_dashboard", "swarm_wait"]);
       const swarmDef = listRes.result?.tools?.find((t) => t.name === "swarm");
       expect(swarmDef?.inputSchema?.properties).toHaveProperty("members");
       expect(swarmDef?.inputSchema?.properties).toHaveProperty("skills");
@@ -930,6 +930,7 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
       stdout,
       swarmHome,
       cwd: workspaceCwd,
+      deferWebUi: true,
       appServerClient: mockApp
     });
     serverHandles.push(server);
@@ -948,6 +949,7 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
         }) + "\n"
       );
       const initRes = await waitResponse(1);
+      expect(server.getBaseUrl()).toBe("");
       expect(initRes.result).toMatchObject({
         serverInfo: { name: "codex-swarm", version: CODEX_SWARM_VERSION }
       });
@@ -972,6 +974,7 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
         board_url: string;
       };
       expect(titleOut.title).toBe("Integrated Single-Process Swarm");
+      expect(new URL(titleOut.board_url).origin).toBe(server.getBaseUrl());
 
       const baseUrl = await server.ensureWebUi();
       const boardHtml = await fetch(

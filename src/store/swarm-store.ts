@@ -12,6 +12,7 @@ import {
 import type {
   BoardMessageRecord,
   BoardMessageView,
+  CallerContext,
   CallerRole,
   ChannelEventRecord,
   ChannelRecord,
@@ -466,11 +467,19 @@ export class SwarmStore {
     return row ? rowToSwarm(row) : null;
   }
 
-  public findActiveSwarmByCwd(cwd: string): SwarmRecord | null {
-    const row = this.db.prepare(
-      "SELECT * FROM swarms WHERE status='ACTIVE' AND cwd=? ORDER BY updated_at_ms DESC LIMIT 1"
-    ).get(cwd) as SqlRow | undefined;
-    return row ? rowToSwarm(row) : null;
+  // A checkout can host many chats. A path is never evidence of ownership.
+  public findCoordinatorSwarm(
+    { codexThreadId, bridgeSessionId }: Extract<CallerContext, { role: "coordinator" }>,
+    includeHistory: boolean
+  ): SwarmRecord | null {
+    const active = codexThreadId ? this.findActiveSwarmByCoordinatorThread(codexThreadId) : null;
+    if (active) return active;
+    const bound = this.findActiveSwarmByBridgeSession(bridgeSessionId);
+    if (bound && (!bound.coordinatorThreadId || bound.coordinatorThreadId === codexThreadId)) return bound;
+    if (!includeHistory) return null;
+    if (codexThreadId) return this.findLatestSwarmByCoordinatorThread(codexThreadId);
+    const latest = this.findLatestSwarmByBridgeSession(bridgeSessionId);
+    return latest?.coordinatorThreadId ? null : latest;
   }
 
   public findActiveSwarmByCoordinatorThread(threadId: string): SwarmRecord | null {

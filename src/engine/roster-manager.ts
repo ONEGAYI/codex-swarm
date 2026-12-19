@@ -354,29 +354,9 @@ export class RosterManager {
       return { swarm, actorInstanceId: "user", actorName: "user", actorMember: null };
     }
 
-    const canonCwd = canonicalizePath(caller.cwd);
-    let swarm: SwarmRecord | null = null;
-    if (caller.swarmId) swarm = this.deps.store.getSwarm(caller.swarmId);
-    if (!swarm && caller.codexThreadId) swarm = this.deps.store.findActiveSwarmByCoordinatorThread(caller.codexThreadId);
-    if (!swarm && caller.bridgeSessionId) swarm = this.deps.store.findActiveSwarmByBridgeSession(caller.bridgeSessionId);
-    if (!swarm) {
-      const cwdSwarm = this.deps.store.findActiveSwarmByCwd(canonCwd);
-      if (
-        cwdSwarm &&
-        !(
-          caller.codexThreadId &&
-          cwdSwarm.coordinatorThreadId &&
-          cwdSwarm.coordinatorThreadId !== caller.codexThreadId
-        )
-      ) {
-        swarm = cwdSwarm;
-      }
-    }
-
-    if (!swarm && !options.createIfMissing) {
-      if (caller.codexThreadId) swarm = this.deps.store.findLatestSwarmByCoordinatorThread(caller.codexThreadId);
-      if (!swarm && caller.bridgeSessionId) swarm = this.deps.store.findLatestSwarmByBridgeSession(caller.bridgeSessionId);
-    }
+    let swarm = caller.swarmId
+      ? this.deps.store.getSwarm(caller.swarmId)
+      : this.deps.store.findCoordinatorSwarm(caller, !options.createIfMissing);
 
     if (swarm && caller.codexThreadId && !swarm.coordinatorThreadId) {
       this.deps.store.setCoordinatorThread(swarm.swarmId, caller.codexThreadId, caller.bridgeSessionId);
@@ -384,27 +364,50 @@ export class RosterManager {
     }
 
     if (!swarm && options.createIfMissing) {
-      const repoRoot = await this.deps.workspaces.detectGitRepoRoot(canonCwd);
-      const resolvedDefaults = options.modelHint?.trim()
-        ? { model: options.modelHint.trim(), modelProvider: options.modelProviderHint?.trim() || null }
-        : await this.resolveDefaultModel(canonCwd, caller.codexThreadId);
-      const coordModel = resolvedDefaults.model;
-      const coordModelProvider =
-        options.modelProviderHint !== undefined
-          ? options.modelProviderHint.trim() || null
-          : resolvedDefaults.modelProvider;
-      const created = this.deps.store.createSwarm({
-        swarmId: randomUUID(),
-        cwd: canonCwd,
-        repoRoot,
-        coordinatorModel: coordModel,
-        coordinatorModelProvider: coordModelProvider,
-        coordinatorThreadId: caller.codexThreadId,
-        bridgeSessionId: caller.bridgeSessionId
+      // Recheck under a per-owner lock: concurrent first calls must create only one team.
+      const owner = caller.codexThreadId ? "thread:" + caller.codexThreadId : "bridge:" + caller.bridgeSessionId;
+      return this.withRosterLock(owner, async () => {
+        const existing = await this.resolveCallerContext(caller, { createIfMissing: false });
+        if (existing.swarm?.status === "ACTIVE") return existing;
+        // Plugin stdio launches inside the plugin cache. Bind only on creation;
+        // shared processes have no project-wide cwd that is safe to inherit.
+        let canonCwd = canonicalizePath(caller.cwd);
+        if (caller.useThreadWorkspace) {
+          if (!caller.codexThreadId) throw new SwarmError("COORDINATOR_THREAD_UNRESOLVED", "Missing host thread ID.");
+          const { thread } = await this.deps.appServer.request<{ thread: { id: string; cwd: string } }>(
+            "thread/read", { threadId: caller.codexThreadId, includeTurns: false }
+          );
+          if (thread.id !== caller.codexThreadId || !path.isAbsolute(thread.cwd)) {
+            throw new SwarmError("COORDINATOR_THREAD_UNRESOLVED", "Invalid workspace for the current thread.");
+          }
+          canonCwd = canonicalizePath(thread.cwd);
+        }
+        const repoRoot = await this.deps.workspaces.detectGitRepoRoot(canonCwd);
+        const resolvedDefaults = options.modelHint?.trim()
+          ? { model: options.modelHint.trim(), modelProvider: options.modelProviderHint?.trim() || null }
+          : await this.resolveDefaultModel(canonCwd, caller.codexThreadId);
+        const coordModel = resolvedDefaults.model;
+        const coordModelProvider =
+          options.modelProviderHint !== undefined
+            ? options.modelProviderHint.trim() || null
+            : resolvedDefaults.modelProvider;
+        const created = this.deps.store.createSwarm({
+          swarmId: randomUUID(),
+          cwd: canonCwd,
+          repoRoot,
+          coordinatorModel: coordModel,
+          coordinatorModelProvider: coordModelProvider,
+          coordinatorThreadId: caller.codexThreadId,
+          bridgeSessionId: caller.bridgeSessionId
+        });
+        this.deps.onSwarmActivated?.(created.swarm.swarmId);
+        await this.deps.workspaceOps.refreshBaseline(created.swarm);
+        return {
+          ...existing,
+          swarm: created.swarm,
+          actorMember: this.deps.store.getMemberByInstanceId(created.swarm.swarmId, COORDINATOR_INSTANCE_ID)
+        };
       });
-      swarm = created.swarm;
-      this.deps.onSwarmActivated?.(swarm.swarmId);
-      await this.deps.workspaceOps.refreshBaseline(swarm);
     }
 
     const coordMember = swarm

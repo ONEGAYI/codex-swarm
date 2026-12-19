@@ -67,6 +67,7 @@ export type CallerContext =
   | {
       role: "coordinator";
       bridgeSessionId: string;
+      useThreadWorkspace?: boolean;
       codexThreadId: string | null;
       cwd: string;
       swarmId?: string;
