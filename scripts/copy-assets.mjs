@@ -16,3 +16,6 @@ fs.mkdirSync(to, { recursive: true });
 for (const name of fs.readdirSync(from)) {
   fs.copyFileSync(path.join(from, name), path.join(to, name));
 }
+
+const { bundlePanel } = await import("../dist/ui/panel-bundle.js");
+fs.writeFileSync(path.join(to, "swarm-app.html"), await bundlePanel());

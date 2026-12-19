@@ -1257,6 +1257,16 @@ export class RosterManager {
         if (rootTargets.length === 0) return { status: "killed", killed: [] };
       } else {
         for (const targetName of requestedNames) {
+          // A panel confirmation targets one generation, never a replacement
+          // worker or a similarly named group. Resolve it inside the roster lock.
+          if (caller.role === "user" && targetName.includes("#")) {
+            const member = this.deps.store.getMemberByInstanceId(swarmId, targetName);
+            if (swarm.status !== "ACTIVE" || member?.role !== "worker" || member.phase === "KILLED") {
+              throw new SwarmError("MEMBER_NOT_FOUND", "Worker is no longer active.");
+            }
+            rootTargets.push(member);
+            continue;
+          }
           const exact = this.deps.store.getActiveMemberByName(swarm.swarmId, targetName);
           const matches = exact ? [exact] : this.deps.store.getActiveMembersByGroupPrefix(swarm.swarmId, targetName);
           if (matches.length === 0) {

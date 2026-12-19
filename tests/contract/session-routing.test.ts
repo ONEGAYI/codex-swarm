@@ -25,7 +25,7 @@ async function harness(home: string) {
   }
   const tool = (args: object, meta: object = {}) =>
     rpc("tools/call", { name: "swarm", arguments: args, _meta: meta });
-  return { rpc, tool, close: () => server.close() };
+  return { rpc, tool, server, close: () => server.close() };
 }
 
 it("does not borrow another private bridge's team when both thread IDs are absent", async () => {
@@ -51,7 +51,9 @@ it("isolates leases, rejects stale identities and serves the native thread panel
   const { rpc, tool, close } = await harness(dir);
   try {
     const discovery = await rpc("server/discover", {
-      _meta: { "io.modelcontextprotocol/clientCapabilities": { extensions: { "codex/connection-lease": {} } } }
+      _meta: {
+        "io.modelcontextprotocol/clientCapabilities": { extensions: { "codex/connection-lease": {} } }
+      }
     });
     expect(discovery.result.capabilities.extensions).toHaveProperty("codex/connection-lease");
     for (const leaseId of ["a", "b"]) await rpc("codex/connection/open", { leaseId });
@@ -93,6 +95,99 @@ it("isolates leases, rejects stale identities and serves the native thread panel
     await rpc("codex/connection/open", { leaseId: "c" });
     const resumed = await tool({ action: "status" }, { ...a, [key]: "c" });
     expect(JSON.parse(resumed.result.content[0].text).title).toBe("Alpha");
+  } finally {
+    await close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("serves the complete board via a private, thread-bound replay stream without Web credentials", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-panel-"));
+  const { rpc, tool, server, close } = await harness(dir);
+  const a = { threadId: "a" },
+    b = { threadId: "b" };
+  async function call(
+    args: { action: string; [key: string]: unknown },
+    meta = a,
+    name = ["post", "stop"].includes(args.action) ? "swarm_board_action" : "swarm_board"
+  ) {
+    const response = await rpc("tools/call", { name, arguments: args, _meta: meta });
+    return response.result;
+  }
+  try {
+    const board = (await rpc("tools/list", {})).result.tools.find((x: any) => x.name === "swarm_board");
+    expect(board?._meta.ui.visibility).toEqual(["app"]);
+    expect(board.annotations.readOnlyHint).toBe(true);
+    const action = (await rpc("tools/list", {})).result.tools.find(
+      (x: any) => x.name === "swarm_board_action"
+    );
+    expect(action._meta.ui.visibility).toEqual(["app"]);
+    expect(action.annotations.destructiveHint).toBe(true);
+    const html = (await rpc("resources/read", { uri: board._meta.ui.resourceUri })).result.contents[0].text;
+    for (const id of [
+      "tab-overview",
+      "tab-members",
+      "tab-board",
+      "tab-graph",
+      "composer-text",
+      "storageTab",
+      "member-drawer"
+    ])
+      expect(html).toContain('id="' + id + '"');
+    expect(html).not.toMatch(/(?:src|href)="\/static\//);
+    expect((await call({ action: "watch" })).structuredContent.empty).toBe(true);
+    const id = JSON.parse(
+      (await tool({ action: "title", title: "A", model: "offline" }, a)).result.content[0].text
+    ).swarm_id;
+    const stream = (await call({ action: "watch" })).structuredContent;
+    expect(stream.snapshot.status.title).toBe("A");
+    expect(JSON.stringify(stream)).not.toMatch(/uiToken|board_url|token=|bridgeSessionId/);
+    expect((await call({ action: "watch", id, cursor: stream.cursor }, b)).structuredContent.empty).toBe(
+      true
+    );
+    const post = { action: "post", id, text: "from the panel", channel: "main", delivery: "queue" };
+    expect((await call(post, a, "swarm_board")).isError).toBe(true);
+    expect((await call(post, b)).isError).toBe(true);
+    expect((await call({ ...post, swarmId: "other" })).isError).toBe(true);
+    expect((await call(post)).structuredContent.seq).toBe(1);
+    const poll = { action: "watch", id, cursor: stream.cursor };
+    const delta = (await call(poll)).structuredContent;
+    expect(delta.events).toContainEqual(
+      expect.objectContaining({
+        type: "message_posted",
+        message: expect.objectContaining({ text: post.text })
+      })
+    );
+    expect((await call(poll)).structuredContent).toEqual(delta);
+    expect((await call({ action: "history", id, before: 2 })).structuredContent.messages[0].text).toBe(
+      post.text
+    );
+    expect((await call({ action: "stop", id, instance: "coordinator#1", force: true })).isError).toBe(true);
+    fs.writeFileSync(path.join(dir, "frame.png"), Buffer.from([137, 80, 78, 71]));
+    expect((await call({ action: "frame", id, path: "frame.png" })).structuredContent.src).toMatch(
+      /^data:image\/png;base64,/
+    );
+    expect((await call({ action: "frame", id, path: "../test.png" })).isError).toBe(true);
+    const add = () =>
+      server.store.addMember({
+        swarmId: id,
+        logicalName: "design",
+        parentInstanceId: "coordinator#1",
+        workspaceMode: "inherit",
+        workspacePath: dir,
+        sandboxMode: "read-only",
+        model: "offline"
+      });
+    const member = add();
+    const stop = { action: "stop", id, instance: member.instanceId, force: false };
+    expect((await call(stop)).structuredContent.stopped).toBe(member.instanceId);
+    const next = add();
+    expect((await call(stop)).isError).toBe(true);
+    expect(server.store.getActiveMemberByName(id, "design")?.instanceId).toBe(next.instanceId);
+    expect((await call({ ...poll, cursor: "stale:99" })).structuredContent.snapshot.status.title).toBe("A");
+    server.store.setSwarmStatus(id, "COMPLETED");
+    expect((await call(post)).isError).toBe(true);
+    expect((await call({ ...poll, cursor: delta.cursor })).structuredContent.snapshot.readOnly).toBe(true);
   } finally {
     await close();
     fs.rmSync(dir, { recursive: true, force: true });
