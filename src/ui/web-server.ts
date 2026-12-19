@@ -284,6 +284,62 @@ function isWindowsOrPosixAbsolute(p: string): boolean {
   return path.isAbsolute(p) || /^[a-zA-Z]:[\\/]/.test(p);
 }
 
+export function resolveBoardFrame(orchestrator: ISwarmOrchestrator, swarmId: string, rawPath: string):
+  { error: string; status: number } | { realPath: string; contentType: string; size: number } {
+  if (!rawPath || rawPath.includes("\0")) {
+    return { error: "Missing or invalid path parameter", status: 400 };
+  }
+
+  const baseCwd = orchestrator.getSwarmSnapshot(swarmId).swarm.cwd;
+  const allowedRoots = orchestrator.getAllowedRootsForSwarm(swarmId);
+
+  const resolvedCandidate = isWindowsOrPosixAbsolute(rawPath)
+    ? path.resolve(rawPath)
+    : path.resolve(baseCwd, rawPath.replace(/\\/g, "/"));
+
+  if (!isPathWithinRoots(resolvedCandidate, allowedRoots)) {
+    return { error: "Path is outside allowed swarm roots", status: 403 };
+  }
+
+  const candidateExt = path.extname(resolvedCandidate).toLowerCase();
+  if (!ALLOWED_FRAME_EXTENSIONS.has(candidateExt)) {
+    return { error: "Disallowed frame file extension", status: 403 };
+  }
+
+  let realPath: string;
+  try {
+    realPath = fs.realpathSync.native(resolvedCandidate);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") {
+      return { error: "Frame file not found", status: 404 };
+    }
+    return { error: "Unable to resolve frame path", status: 403 };
+  }
+
+  if (!isPathWithinRoots(realPath, allowedRoots)) {
+    return { error: "Resolved symlink escapes allowed swarm roots", status: 403 };
+  }
+
+  const realExt = path.extname(realPath).toLowerCase();
+  if (!ALLOWED_FRAME_EXTENSIONS.has(realExt)) {
+    return { error: "Disallowed resolved file extension", status: 403 };
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(realPath);
+  } catch {
+    return { error: "Frame file not found", status: 404 };
+  }
+  if (!stat.isFile()) {
+    return { error: "Frame path is not a regular file", status: 403 };
+  }
+
+  const contentType = STATIC_MIME_TYPES[realExt] ?? "application/octet-stream";
+  return { contentType, realPath, size: stat.size };
+}
+
 export class SwarmWebServer {
   private readonly orchestrator: OrchestratorWithPagination;
   private readonly store?: SwarmStore;
@@ -850,83 +906,22 @@ export class SwarmWebServer {
 
   private handleFrameRead(res: ServerResponse, url: URL, swarmId: string): void {
     const rawPath = url.searchParams.get("path")?.trim() ?? "";
-    if (!rawPath || rawPath.includes("\0")) {
-      sendJson(res, 400, { error: "Missing or invalid path parameter" });
-      return;
-    }
-
-    let allowedRoots: string[];
-    let baseCwd: string;
     try {
-      const snap = this.orchestrator.getSwarmSnapshot(swarmId);
-      baseCwd = snap.swarm.cwd;
-      allowedRoots = this.orchestrator.getAllowedRootsForSwarm(swarmId);
+      const frame = resolveBoardFrame(this.orchestrator, swarmId, rawPath);
+      if ("error" in frame) return sendJson(res, frame.status, { error: frame.error });
+      const { contentType, realPath } = frame;
+      const bytes = fs.readFileSync(realPath);
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Cache-Control": "private, max-age=60",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+        "Content-Length": bytes.length
+      });
+      res.end(bytes);
     } catch (err) {
       this.sendDomainError(res, err);
-      return;
     }
-
-    const resolvedCandidate = isWindowsOrPosixAbsolute(rawPath)
-      ? path.resolve(rawPath)
-      : path.resolve(baseCwd, rawPath.replace(/\\/g, "/"));
-
-    if (!isPathWithinRoots(resolvedCandidate, allowedRoots)) {
-      sendJson(res, 403, { error: "Path is outside allowed swarm roots" });
-      return;
-    }
-
-    const candidateExt = path.extname(resolvedCandidate).toLowerCase();
-    if (!ALLOWED_FRAME_EXTENSIONS.has(candidateExt)) {
-      sendJson(res, 403, { error: "Disallowed frame file extension" });
-      return;
-    }
-
-    let realPath: string;
-    try {
-      realPath = fs.realpathSync.native(resolvedCandidate);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === "ENOENT") {
-        sendJson(res, 404, { error: "Frame file not found" });
-        return;
-      }
-      sendJson(res, 403, { error: "Unable to resolve frame path" });
-      return;
-    }
-
-    if (!isPathWithinRoots(realPath, allowedRoots)) {
-      sendJson(res, 403, { error: "Resolved symlink escapes allowed swarm roots" });
-      return;
-    }
-
-    const realExt = path.extname(realPath).toLowerCase();
-    if (!ALLOWED_FRAME_EXTENSIONS.has(realExt)) {
-      sendJson(res, 403, { error: "Disallowed resolved file extension" });
-      return;
-    }
-
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(realPath);
-    } catch {
-      sendJson(res, 404, { error: "Frame file not found" });
-      return;
-    }
-    if (!stat.isFile()) {
-      sendJson(res, 403, { error: "Frame path is not a regular file" });
-      return;
-    }
-
-    const contentType = STATIC_MIME_TYPES[realExt] ?? "application/octet-stream";
-    const bytes = fs.readFileSync(realPath);
-    res.writeHead(200, {
-      "Content-Type": contentType,
-      "Cache-Control": "private, max-age=60",
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
-      "Content-Length": bytes.length
-    });
-    res.end(bytes);
   }
 
   private sendDomainError(res: ServerResponse, err: unknown): void {

@@ -81,7 +81,7 @@ When invoked, act as the **swarm coordinator** over persistent Codex worker thre
 ```
    *(If a batch `add` partially fails, inspect `details.added` in the error to track workers that already started.)*
 
-5. **Surface `board_url` and wait once**: finish any coordinator glue code, then call `swarm_wait{since: lastReadSeq, wait_until: "all_idle"}`—passing **`yield_time_ms: 60000` only to the outer `code_mode`/`exec` wrapper** (never inside `swarm_wait` arguments; never `1000ms` micro-polling; never poll `read_board`/`swarm{action:"status"}` in a loop while workers or `verifier` are running).
+5. **Open the board and wait once**: in Codex Desktop with the Swarm plugin, use `swarm_dashboard{}` in this chat to show the native Swarm panel instead of pasting a localhost URL. If the panel is already open, leave it in place. For clients without the native panel, keep using the Web board with the complete current `board_url`; never synthesize a partial URL. Finish any coordinator glue code, then call `swarm_wait{since: lastReadSeq, wait_until: "all_idle"}`—passing **`yield_time_ms: 60000` only to the outer `code_mode`/`exec` wrapper** (never inside `swarm_wait` arguments; never `1000ms` micro-polling; never poll `read_board`/`swarm{action:"status"}` in a loop while workers or `verifier` are running).
 
 ## 5. Post-Integration Adversarial `verifier` & Peer Refinement Loop
 
@@ -127,7 +127,7 @@ When invoked, act as the **swarm coordinator** over persistent Codex worker thre
 - **`@coordinator [quota]`**: worker hit quota/rate/capacity limits and transitioned to `stopped`. Run `swarm{action:"models"}` and hot-swap in-place with `{"action":"model","name":"<worker>","model":"<replacement>"}` to preserve history and auto-resume; report the swap to the user.
 - **`@coordinator [compaction]`**: emitted when `compaction_count > 2`. Ask the worker to post a clean handoff summary (`#seq`), **`kill` the compacted worker first** (releasing its logical name and `owned_paths` lease to avoid `NAME_ALREADY_ACTIVE`/`OWNED_PATHS_CONFLICT`), then spawn a fresh replacement referencing `#seq` (and update `plan` via `action: "title"` if renamed).
 - **`@coordinator [blocker]`**: worker failure, wakeup error, interactive prompt attempt, or out-of-bounds edit outside `owned_paths`. Unblock on the board, adjust brief/sandbox, or escalate product decisions to the user.
-- **Web UI `agent: "user"` posts**: treat human operator messages from the local Web board as direct user instructions.
+- **Board `agent: "user"` posts**: treat human operator messages from the native or Web board as direct user instructions.
 
 ## 10. `swarm_wait` Cursor Discipline & Closing `[done]`
 

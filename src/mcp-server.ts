@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { BoardBridge, boardTools } from "./mcp/board.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -174,6 +175,7 @@ export async function startSwarmMcpServer(
     scanIntervalMs: options.monitorScanIntervalMs
   });
   lifecycle.setMonitor(monitor);
+  const board = new BoardBridge(store, lifecycle, activeSessionSwarms);
 
   rawAppServer.onDynamicToolCall?.(async (call) => {
     const member = store.findMemberByThreadId(call.threadId);
@@ -308,7 +310,7 @@ export async function startSwarmMcpServer(
           if (params.uri !== resource.uri) {
             send({id,error:{code:-32002,message:"Unknown resource"}});
           } else {
-            send({id,result:{contents:[{...resource,text:readPanel()}]}});
+            send({id,result:{contents:[{...resource,text:await readPanel()}]}});
           }
           break;
         case "initialize":
@@ -324,7 +326,7 @@ export async function startSwarmMcpServer(
           send({ id, result: {} });
           break;
         case "tools/list":
-          send({ id, result: { tools: [...MCP_TOOL_DEFINITIONS, dashboard, ...storageTools] } });
+          send({ id, result: { tools: [...MCP_TOOL_DEFINITIONS, dashboard, ...boardTools, ...storageTools] } });
           break;
         case "tools/call": {
           if (id === null || typeof params.name !== "string") {
@@ -332,6 +334,15 @@ export async function startSwarmMcpServer(
             break;
           }
           const {caller, signal} = sessions.resolve((params._meta ?? {}) as Record<string, unknown>);
+          if (boardTools.some(tool => tool.name === params.name) && id != null) {
+            const controller = new AbortController();
+            calls.set(id, controller);
+            try {
+              const cancel = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+              send({ id, result: await board.call(caller, params.name, params.arguments, cancel) });
+            } finally { calls.delete(id); }
+            break;
+          }
           if (storageTools.some((tool) => tool.name === params.name)) {
             const owner = JSON.stringify([caller.bridgeSessionId, caller.codexThreadId]);
             const result = await storageCall(storage, owner, params.name, params.arguments ?? {});
@@ -388,6 +399,7 @@ export async function startSwarmMcpServer(
       for (const controller of calls.values()) controller.abort();
       calls.clear();
       reader.close();
+      board.close();
       monitor.stop();
       webServer?.close();
       if (httpServer) {

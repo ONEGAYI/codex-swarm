@@ -3,6 +3,10 @@ import { discussion } from "./discussion.js";
 import { relationshipGraph } from "./graph.js";
 import { applyStaticTranslations, formatState, formatSwarmStatus, t, toggleLocale } from "./i18n.js";
 
+import { createPanel } from "./panel-client.js";
+
+const panel = document.documentElement.hasAttribute("data-panel") ? createPanel(refresh, () => graph.stop()) : null;
+const confirmStop = text => panel ? panel.confirmStop(text) : confirm(text);
 const params = new URLSearchParams(location.search);
 const token = params.get("token") || "";
 let swarmId = params.get("swarm") || "";
@@ -27,10 +31,12 @@ const board = discussion(state, api, pathFor, () => {
 const graph = relationshipGraph(state);
 
 function pathFor(resource, query = {}) {
+  if (panel) return null;
   return `/api/swarms/${encodeURIComponent(swarmId)}/${resource}?${new URLSearchParams({ ...query, token })}`;
 }
 
 async function api(resource, body) {
+  if (panel) return panel.api(swarmId, resource, body);
   const url = resource.startsWith("/") ? resource : `/api/swarms/${encodeURIComponent(swarmId)}/${resource}`;
   const response = await fetch(url, {
     headers: { "X-Swarm-Ui-Token": token, "Content-Type": "application/json" },
@@ -248,7 +254,7 @@ function connect() {
   stream?.close();
   if (!swarmId) return connection("disconnected", "conn.notConnected");
   connection("connecting", "conn.connecting");
-  const events = new EventSource(pathFor("events"));
+  const events = panel ? panel.stream(swarmId) : new EventSource(pathFor("events"));
   stream = events;
   events.onopen = () => connection("connected", state.readOnly ? "conn.offline" : "conn.live");
   events.onerror = () => {
@@ -348,7 +354,7 @@ function changeSwarm(id) {
   swarmId = id;
   if (id) url.searchParams.set("swarm", id);
   else url.searchParams.delete("swarm");
-  history.replaceState(null, "", url);
+  if (!panel) history.replaceState(null, "", url);
   drawer.close();
   selectedId = null;
   state.messages = [];
@@ -460,17 +466,17 @@ drawer.onclose = () => { selectedId = null; };
 drawer.onclick = (e) => { if (isDrawerBackdropClick(e, drawer)) drawer.close(); };
 $("stop").onclick = async () => {
   const m = memberById(selectedId);
-  if (state.readOnly || !m || m.role !== "worker" || m.state === "killed" || !confirm(t("drawer.confirmStop", { name: m.name }))) return;
+  if (state.readOnly || !m || m.role !== "worker" || m.state === "killed" || !await confirmStop(t("drawer.confirmStop", { name: m.name })) || memberById(selectedId) !== m) return;
   $("stop").disabled = true;
   const session = state.session;
   try {
-    await api("actions", { action: "kill", name: m.name, force: false });
+    await api("actions", { action: "kill", ...(panel ? { instance: m.instance_id } : { name: m.name }), force: false });
     if (session === state.session && selectedId === m.instance_id) $("stop-feedback").textContent = t("drawer.stopped");
   } catch (err) {
     if (session !== state.session || selectedId !== m.instance_id) return;
-    if ((err.code === "DIRTY_WORKTREE_GUARD" || err.status === 409) && confirm(t("drawer.confirmForceStop", { name: m.name, message: err.message }))) {
+    if ((err.code === "DIRTY_WORKTREE_GUARD" || err.status === 409) && await confirmStop(t("drawer.confirmForceStop", { name: m.name, message: err.message })) && session === state.session && selectedId === m.instance_id) {
       try {
-        await api("actions", { action: "kill", name: m.name, force: true });
+        await api("actions", { action: "kill", ...(panel ? { instance: m.instance_id } : { name: m.name }), force: true });
         if (session === state.session && selectedId === m.instance_id) $("stop-feedback").textContent = t("drawer.forceStopped");
         return;
       } catch (forceErr) {

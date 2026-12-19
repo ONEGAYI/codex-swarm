@@ -20,8 +20,12 @@ export const dashboard = {
     "openai/ui": { entrypoints: [{ type: "thread" }] }
   }
 };
-export function readPanel() {
-  return fs.readFileSync(new URL("../ui/static/panel.html", import.meta.url), "utf8");
+export async function readPanel() {
+  if (import.meta.url.endsWith(".ts")) {
+    const { bundlePanel } = await import("../ui/panel-bundle.js");
+    return bundlePanel();
+  }
+  return fs.readFileSync(new URL("../ui/static/swarm-app.html", import.meta.url), "utf8");
 }
 
 // Read snapshots directly: opening or refreshing the panel is not a heartbeat

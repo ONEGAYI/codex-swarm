@@ -9,7 +9,9 @@ function toggle(button, open = button.getAttribute("aria-expanded") !== "true") 
 export function renderArtifact(item, pathFor) {
   const label = escape(item.path || item.commit || item.summary || item.kind);
   if (/\.(png|jpe?g|webp|gif|svg)$/i.test(item.path || "")) {
-    const src = escape(pathFor("frame", { path: item.path }));
+    const url = pathFor("frame", { path: item.path });
+    if (url == null) return `<button type="button"><img data-frame="${label}" alt="${label}"></button>`;
+    const src = escape(url);
     return `<a href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="${label}" loading="lazy"></a>`;
   }
   const kindTag = item.kind ? `<span class="artifact-kind">${escape(item.kind)}</span>` : "";
@@ -243,7 +245,7 @@ export function discussion(state, api, pathFor, onOlderLoaded) {
   input.onkeydown = (e) => {
     if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
-      composer.requestSubmit();
+      $("composer-submit").click();
     }
   };
   $("mention-btn").onclick = (e) => toggle(e.currentTarget);
@@ -256,7 +258,9 @@ export function discussion(state, api, pathFor, onOlderLoaded) {
     syncInput();
     input.focus();
   };
-  composer.onsubmit = async (e) => {
+  // The MCP App sandbox may not grant allow-forms.
+  const submit = $("composer-submit");
+  const send = async (e) => {
     e.preventDefault();
     const text = input.value.trim();
     if (!text || !state.status || sending || isReadOnly()) return;
@@ -281,6 +285,12 @@ export function discussion(state, api, pathFor, onOlderLoaded) {
       if (session === state.session) { sending = false; syncInput(); }
     }
   };
+
+  composer.onsubmit = send;
+  if (document.documentElement.hasAttribute("data-panel")) {
+    submit.type = "button";
+    submit.onclick = send;
+  }
 
   function reset() {
     expanded.clear();

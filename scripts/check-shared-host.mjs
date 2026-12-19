@@ -208,6 +208,23 @@ try {
     assert.equal((await call(b, "swarm_storage")).teams.some(t => t.id === third.swarm_id), false);
     console.log("PASS: B cleaned C after C was archived, A cannot reuse the token, B retains its own team");
   }
+  const watch = (thread, args = {}) => call(thread, "swarm_board", {action:"watch", ...args});
+  const current = await watch(a);
+  assert.equal(current.id, first.swarm_id);
+  assert.equal(current.snapshot.status.title, "Alpha");
+  assert.ok(!("board_url" in current.snapshot.status));
+  const resume = {id:current.id, cursor:current.cursor};
+  const watching = watch(a, resume);
+  await sleep(120);
+  await call(b, "post_message", {kind:"discovery", text:"only Beta"});
+  const posted = await call(a, "swarm_board_action", {
+    action:"post", id:current.id, text:"from the native board", delivery:"queue", channel:"main"
+  });
+  const received = await watching;
+  assert.deepEqual(received.events.filter(e=>e.type==="message_posted").map(e=>e.message.text), ["from the native board"]);
+  assert.equal(received.events.find(e=>e.type==="message_posted").message.seq, posted.seq);
+  assert.deepEqual((await watch(a,resume)).events, received.events);
+  console.log("PASS: live board receives human post, isolates chat B and replays from cursor");
   const calls = events().filter((e) => e.method === "tools/call");
   assert.equal(new Set(calls.map((e) => e.pid)).size, 1);
   // Full catalog discovery can spin up a separate transient process.

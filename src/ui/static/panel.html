@@ -1,10 +1,6 @@
-<!doctype html>
-<html lang="zh-CN">
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Swarm</title>
+<template id="storage-template">
   <style>
-    :root {
+    :host {
       color-scheme: light dark;
       --ink: #202527;
       --muted: #646d72;
@@ -14,7 +10,7 @@
       --paper: white;
     }
     @media (prefers-color-scheme: dark) {
-      :root {
+      :host {
         --ink: #e7ebee;
         --muted: #a0a9ae;
         --line: #373c40;
@@ -26,7 +22,7 @@
     * {
       box-sizing: border-box;
     }
-    body {
+    :host {
       margin: 0;
       color: var(--ink);
       background: var(--paper);
@@ -37,15 +33,14 @@
       overflow-wrap: anywhere;
     }
     header {
-      padding: 16px 18px 0;
+      padding: 12px 16px;
       position: sticky;
       top: 0;
       background: var(--paper);
       border-bottom: 1px solid var(--line);
       z-index: 1;
     }
-    .row,
-    nav {
+    .row {
       display: flex;
       align-items: center;
       gap: 10px;
@@ -63,12 +58,7 @@
       font-size: 12px;
       color: var(--muted);
     }
-    h1 {
-      font-size: 19px;
-      line-height: 1.4;
-      margin: 18px 0 9px;
-      font-weight: 630;
-    }
+
     button {
       font: inherit;
       background: transparent;
@@ -82,27 +72,6 @@
     }
     #refresh {
       line-height: 0;
-    }
-    #state {
-      font-size: 12px;
-      border-radius: 6px;
-      padding: 2px 7px;
-      background: var(--soft);
-      color: var(--accent);
-    }
-    nav {
-      gap: 20px;
-      margin-top: 10px;
-    }
-    nav button {
-      color: var(--muted);
-      border-bottom: 2px solid transparent;
-      padding: 9px 0;
-    }
-    button[aria-pressed="true"] {
-      color: var(--ink);
-      font-weight: 600;
-      border-color: var(--accent);
     }
     main {
       padding: 0 18px;
@@ -122,15 +91,6 @@
       margin-left: auto;
       white-space: nowrap;
     }
-    #notice {
-      margin: 12px 18px;
-      color: var(--muted);
-    }
-    #feed[hidden],
-    #team[hidden],
-    #notice:empty {
-      display: none;
-    }
     #storage .flag {
       margin-left: auto;
     }
@@ -142,12 +102,6 @@
     }
     [hidden] {
       display: none !important;
-    }
-    header.storage-mode :is(h1, #summary, #state) {
-      display: none;
-    }
-    header.storage-mode #stamp {
-      margin-left: auto;
     }
     button:disabled {
       cursor: not-allowed;
@@ -350,9 +304,13 @@
       border-top: 1px solid var(--line);
       padding-top: 14px;
     }
+    #back { font-size:13px; color:var(--accent); padding:4px 0; }
+    #stamp { font-size:11px; }
+    @media(max-width:350px){ #stamp {display:none} #refresh{margin-left:auto} }
   </style>
   <header>
     <div class="row">
+      <button id="back">‹ 看板</button>
       <svg
         width="24"
         height="24"
@@ -365,7 +323,7 @@
       >
         <path d="M12 2 17 5v6l-5 3-5-3V5zM7 11l-5 3v5l5 3 5-3v-5m5-3 5 3v5l-5 3-5-3" />
       </svg>
-      <strong>Swarm</strong><span id="state">连接中</span>
+      <strong>存储管理</strong>
       <time id="stamp"></time>
       <button id="refresh" aria-label="刷新看板" title="刷新看板">
         <svg
@@ -382,595 +340,7 @@
         </svg>
       </button>
     </div>
-    <h1 id="title">当前会话</h1>
-    <div class="meta" id="summary"></div>
-    <nav>
-      <button id="boardTab" aria-pressed="true">消息</button
-      ><button id="teamTab" aria-pressed="false">成员</button>
-      <button id="storageTab" aria-pressed="false">存储管理</button>
-    </nav>
   </header>
-  <div id="notice" role="status"></div>
-  <main>
-    <section id="feed"></section>
-    <section id="team" hidden></section>
-    <section id="storage" hidden aria-live="polite"></section>
-  </main>
-  <script>
-    const el = (id) => document.getElementById(id);
-    const set = (id, value) => (el(id).textContent = value);
-    const states = { working: "工作中", waiting: "等待中", stopped: "已停止", killed: "已结束", idle: "空闲" };
-    const time = (ms) =>
-      new Date(ms).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-    function node(tag, text, cls = "") {
-      const n = document.createElement(tag);
-      n.className = cls;
-      n.textContent = text;
-      return n;
-    }
-    const storage = el("storage");
-    let screen = "feed",
-      inventory,
-      preview,
-      stage = "",
-      project = "",
-      library = "",
-      filter = "0",
-      request = null;
-    const scopes = { workspace: "工作空间", history: "子会话", all: "完整清理" };
-    const format = (n) =>
-      n >= 1073741824
-        ? (n / 1073741824).toFixed(2) + " GiB"
-        : n >= 1048576
-          ? (n / 1048576).toFixed(1) + " MiB"
-          : n >= 1024
-            ? (n / 1024).toFixed(1) + " KiB"
-            : n + " B";
-    function button(title, fn, cls = "action") {
-      const b = node("button", title, cls);
-      b.onclick = fn;
-      return b;
-    }
-    function row(...items) {
-      const div = node("div", "", "row");
-      div.append(...items);
-      return div;
-    }
-    function storageRequest(action, args = {}) {
-      if (request || !ready) return;
-      stage = action;
-      const num = ++id;
-      const destructive = action === "confirm";
-      const timeout = setTimeout(() => {
-        if (request?.id !== num) return;
-        request = null;
-        problem(destructive ? "清理结果尚未确认，请刷新核对。" : "读取超时，请刷新后重试。");
-      }, 120000);
-      request = { id: num, timeout, library: args.library };
-      storage.replaceChildren(
-        node(
-          "p",
-          action === "protect"
-            ? "正在更新保留期限…"
-            : action === "scan"
-              ? "正在核对团队和文件大小…"
-              : destructive
-                ? "正在重新核对并清理…"
-                : "正在检查 Git 和会话归属…",
-          "hint"
-        )
-      );
-      send({
-        id: num,
-        method: "tools/call",
-        params: {
-          name: destructive ? "swarm_cleanup" : action === "protect" ? "swarm_protect" : "swarm_storage",
-          arguments: args
-        }
-      });
-    }
-    function problem(message) {
-      storage.replaceChildren(
-        node("h2", stage === "confirm" ? "清理未全部完成" : "暂时无法操作"),
-        node("p", message, "warning"),
-        node(
-          "p",
-          stage === "confirm" ? "已处理的项目不会自动还原。重新扫描后再预览剩余项。" : "未执行删除。",
-          "hint"
-        ),
-        button("重新扫描", () => storageRequest("scan"))
-      );
-    }
-    function tab(name) {
-      if (request && (stage === "protect" || stage === "confirm")) return;
-      if (!ready) return;
-      if (request) {
-        clearTimeout(request.timeout);
-        request = null;
-      }
-      pending = 0;
-      screen = name;
-      for (const [pane, key] of [
-        ["feed", "boardTab"],
-        ["team", "teamTab"],
-        ["storage", "storageTab"]
-      ]) {
-        el(pane).hidden = pane !== name;
-        el(key).setAttribute("aria-pressed", String(pane === name));
-      }
-      document.querySelector("header").classList.toggle("storage-mode", name === "storage");
-      el("notice").hidden = name === "storage";
-      window.scrollTo(0, 0);
-      if (name === "storage") storageRequest("scan");
-      else refresh();
-    }
-    el("boardTab").onclick = () => tab("feed");
-    el("teamTab").onclick = () => tab("team");
-    el("storageTab").onclick = () => tab("storage");
-    let receipt = "";
-    const sourceName = (key) => (key === "legacy" ? "旧版" : "新版");
-    function drawStorage() {
-      const teams = inventory.teams.filter((t) => !library || t.library === library);
-      const orphans = inventory.orphans.filter((p) => !library || p.startsWith(sourceName(library) + " · "));
-      const boardBytes = library ? inventory.sizes[library] : inventory.boardBytes;
-      const projects = [...new Set(teams.map((t) => t.projectPath))].sort();
-      const leaf = (p) => p.split(/[\\/]/).filter(Boolean).at(-1) || p;
-      const work = teams.reduce((n, t) => n + t.bytes, 0),
-        history = teams.reduce((n, t) => n + t.historyBytes, 0),
-        unknown = teams.reduce((n, t) => n + t.unknown, 0);
-      const total = work + history + boardBytes;
-      storage.replaceChildren();
-      const librarySelect = node("select", "", "library");
-      librarySelect.setAttribute("aria-label", "按存储库筛选");
-      for (const [key, title] of [
-        ["", "全部存储库"],
-        ["current", "新版 Swarm"],
-        ["legacy", "旧版 Swarm"]
-      ]) {
-        const option = node("option", title);
-        option.value = key;
-        librarySelect.append(option);
-      }
-      librarySelect.value = library;
-      librarySelect.onchange = () => {
-        library = librarySelect.value;
-        project = "";
-        filter = "0";
-        drawStorage();
-      };
-      storage.append(row(node("h2", "存储占用"), librarySelect));
-      if (inventory.warning) storage.append(node("p", inventory.warning, "warning"));
-      if (receipt) storage.append(node("div", receipt, "result"));
-      storage.append(
-        row(
-          node("div", format(total), "total"),
-          node("small", projects.length + " 个项目 · " + teams.length + " 个团队")
-        )
-      );
-      const bar = node("div", "", "bar");
-      storage.append(bar);
-      for (const [label, value, color] of [
-        ["独立工作空间", work, "var(--accent)"],
-        ["子会话记录", history, "#7c8cdb"],
-        ["共享看板数据库", boardBytes, "#c69645"]
-      ]) {
-        const icon = node("i", "");
-        icon.style.background = color;
-        if (value) {
-          const segment = icon.cloneNode();
-          segment.style.flexGrow = value / total;
-          bar.append(segment);
-        }
-        const line = node("div", "", "metric");
-        line.append(icon, label, node("span", format(value)));
-        storage.append(line);
-      }
-      storage.append(
-        node(
-          "p",
-          "按文件大小统计，不含主聊天和共享历史索引。" +
-            (unknown ? "另有 " + unknown + " 条记录大小未知。" : ""),
-          "hint"
-        )
-      );
-      const projectSelect = node("select", "");
-      projectSelect.setAttribute("aria-label", "按项目筛选");
-      if (!projects.includes(project)) project = "";
-      for (const p of ["", ...projects]) {
-        const title = !p
-          ? "全部项目"
-          : projects.some((other) => other !== p && leaf(other) === leaf(p))
-            ? p
-            : leaf(p);
-        const option = node("option", title);
-        option.title = p;
-        option.value = p;
-        projectSelect.append(option);
-      }
-      projectSelect.value = project;
-      projectSelect.title = project || "全部项目";
-      projectSelect.onchange = () => {
-        project = projectSelect.value;
-        drawStorage();
-      };
-      const select = node("select", "");
-      select.setAttribute("aria-label", "按团队状态筛选");
-      for (const [value, label] of [
-        ["0", "全部团队"],
-        ["lost", "疑似失联"],
-        ["archived", "已归档"],
-        ["missing", "来源缺失"],
-        ["7", "已结束 ≥ 7 天"],
-        ["30", "已结束 ≥ 30 天"]
-      ]) {
-        const option = node("option", label);
-        option.value = value;
-        select.append(option);
-      }
-      select.value = filter;
-      select.onchange = () => {
-        filter = select.value;
-        drawStorage();
-      };
-      const visible = teams.filter((t) => {
-        if (project && t.projectPath !== project) return false;
-        if (filter === "lost") return t.suspected;
-        if (filter === "archived") return t.status === "ARCHIVED" || t.originState === "archived";
-        if (filter === "missing") return t.projectMissing || t.originState === "missing" || !t.originId;
-        return filter === "0" || (!t.locked && Date.now() - t.updated >= Number(filter) * 86400000);
-      });
-      const toolbar = row(node("h2", "跨会话清理"), node("small", visible.length + " 个团队"));
-      toolbar.classList.add("toolbar");
-      const filters = node("div", "", "filters");
-      filters.append(projectSelect, select);
-      storage.append(toolbar, filters, node("p", "可清理其他项目的已结束团队，无需恢复原聊天。", "hint"));
-      if (!visible.length)
-        storage.append(node("p", teams.length ? "没有符合条件的团队。" : "当前插件还没有团队。", "hint"));
-      for (const t of visible) {
-        const article = node("article", "");
-        const active = t.status === "ACTIVE";
-        article.append(
-          row(
-            node("b", t.title),
-            node(
-              "span",
-              t.suspected
-                ? "疑似失联"
-                : active
-                  ? "运行中 · 已锁定"
-                  : t.locked
-                    ? "受保护"
-                    : t.status === "ARCHIVED"
-                      ? "已归档"
-                      : "已结束",
-              t.suspected ? "flag lost" : active ? "flag active" : "flag"
-            )
-          )
-        );
-        const source = node("details", "", "origin");
-        const state =
-          t.originState === "archived"
-            ? "原会话已归档"
-            : t.originState === "missing"
-              ? "原会话未找到"
-              : !t.originId
-                ? "原会话未登记"
-                : t.originState === "unknown"
-                  ? "会话状态未知"
-                  : "会话 " + t.originId.slice(0, 8);
-        source.append(
-          node("summary", sourceName(t.library) + " · " + leaf(t.projectPath) + " · " + state),
-          node("code", t.projectPath),
-          node("small", "原会话：" + (t.originId || "未登记"))
-        );
-        article.append(source);
-        if (t.projectMissing)
-          article.append(node("p", "原项目目录不可用。只处理已登记的独立副本。", "warning"));
-        article.append(
-          node(
-            "p",
-            new Date(t.updated).toLocaleDateString("zh-CN") +
-              " · " +
-              t.id.slice(0, 8) +
-              " · " +
-              t.messages +
-              " 条消息",
-            "hint"
-          )
-        );
-        article.append(
-          row(
-            node("small", t.count + " 个工作区 · " + format(t.bytes)),
-            node("small", t.threads + " 条会话 · " + format(t.historyBytes) + (t.unknown ? "+" : ""))
-          )
-        );
-        if (t.suspected) {
-          article.append(
-            node("p", "原服务可能已退出。先核验并结束团队，不会删除数据。", "hint"),
-            button("核验失联", () =>
-              storageRequest("preview", { library: t.library, id: t.id, scope: "recover" })
-            )
-          );
-        } else if (t.locked) article.append(node("p", t.locked, "hint"));
-        else {
-          if (t.pathProblem) article.append(node("p", "工作区归属不明，仍可单独清理子会话。", "hint"));
-          const choices = node("div", "", "choices");
-          for (const [scope, label] of Object.entries(scopes)) {
-            const b = button(label, () => {
-              receipt = "";
-              storageRequest("preview", { library: t.library, id: t.id, scope });
-            });
-            b.disabled =
-              scope === "workspace"
-                ? !t.count || t.pathProblem
-                : scope === "history"
-                  ? !t.threads
-                  : t.pathProblem;
-            choices.append(b);
-          }
-          article.append(choices);
-        }
-        if (!active && (!t.locked || t.protectedUntil === -1 || t.protectedUntil > Date.now())) {
-          const policy = node("select", "");
-          policy.setAttribute("aria-label", "保留期限 · " + t.title);
-          const option = node("option", t.locked ? "修改保护期" : "设置保护期");
-          option.value = "";
-          option.disabled = true;
-          option.selected = true;
-          policy.append(option);
-          for (const [days, label] of [
-            [7, "保留 7 天"],
-            [30, "保留 30 天"],
-            [-1, "永久保留"],
-            [0, "解除保护"]
-          ]) {
-            if (!t.locked && !days) continue;
-            const o = node("option", label);
-            o.value = days;
-            policy.append(o);
-          }
-          policy.onchange = () =>
-            storageRequest("protect", { library: t.library, id: t.id, days: Number(policy.value) });
-          const line = row(node("small", t.locked ? "保护已开启" : "可手动清理"), policy);
-          line.style.marginTop = "10px";
-          article.append(line);
-        }
-        storage.append(article);
-      }
-      const scan = node("details", "", "orphan");
-      scan.append(
-        node("summary", "疑似残留 · " + orphans.length),
-        node("p", "仅列出插件目录内未登记的工作区和可关联的附属线程，不自动删除。", "hint")
-      );
-      for (const entry of orphans) scan.append(node("code", entry));
-      storage.append(scan);
-      window.scrollTo(0, 0);
-    }
-    function drawPreview(plan) {
-      preview = plan;
-      const all = plan.scope === "all";
-      const recover = plan.scope === "recover";
-      const back = button(
-        "‹ 返回存储管理",
-        () => {
-          preview = null;
-          drawStorage();
-        },
-        "back"
-      );
-      storage.replaceChildren(
-        back,
-        node("h2", plan.title),
-        node(
-          "p",
-          sourceName(plan.library) + " · " + (recover ? "失联核验" : "清理预览") + " · " + plan.id.slice(0, 8),
-          "hint"
-        ),
-        node("code", plan.projectPath),
-        node("p", "原会话：" + (plan.originId || "未登记"), "hint"),
-        node("div", recover ? "" : format(plan.bytes), "total")
-      );
-      if (recover) {
-        storage.append(
-          node("p", "看板已断开，最近 5 分钟没有活动。已核验 " + plan.count + " 名成员，无活动回合。"),
-          node(
-            "p",
-            plan.knownPid ? "服务进程已退出或已释放看板。" : "旧记录未保存进程号，已检查本机端口和成员线程。",
-            "hint"
-          ),
-          node("p", "仅结束团队，保留工作空间、子会话和全部消息。", "blocked"),
-          row(
-            button("取消", back.onclick),
-            button(
-              "确认结束团队",
-              () => storageRequest("confirm", { library: plan.library, token: plan.token }),
-              "action"
-            )
-          )
-        );
-        window.scrollTo(0, 0);
-        return;
-      }
-      storage.append(node("p", "预计移除的文件大小，不代表磁盘可用空间的增量。", "hint"));
-      const list = node("div", "", "preview");
-      for (const w of plan.workspaces)
-        list.append(
-          node("b", w.instance + " · " + w.files + " 个文件 · " + format(w.bytes)),
-          node("code", w.dir + "\n" + w.branch)
-        );
-      for (const t of plan.threads)
-        list.append(
-          node("b", (t.parent ? "Worker" : "模板线程") + " · " + format(t.bytes)),
-          node("code", t.file)
-        );
-      if (all) list.append(node("b", "团队看板 · " + plan.messages + " 条消息"));
-      storage.append(list);
-      const note = all
-        ? "同时删除团队记录、计划与消息。"
-        : plan.scope === "history"
-          ? "保留工作空间、看板与消息。"
-          : "保留全部会话、看板与消息。";
-      storage.append(node("p", note + "不会删除主聊天或共享项目目录。", "blocked"));
-      if (plan.workspaces.length)
-        storage.append(
-          node(
-            "p",
-            "直接删除列出的独立目录，包括未提交文件、未合并提交和克隆内的 stash。不检查 Git 状态，无法撤销。",
-            "warning"
-          )
-        );
-      const confirm = button(
-        all ? "完整清理" : "删除" + scopes[plan.scope],
-        () => {
-          if (preview === plan) storageRequest("confirm", { library: plan.library, token: plan.token });
-        },
-        "action danger"
-      );
-      storage.append(
-        row(button("取消", back.onclick), confirm),
-        node("p", "两分钟内有效。确认后立即执行。", "hint")
-      );
-      window.scrollTo(0, 0);
-    }
-    function handleStorage(m) {
-      const selected = request.library;
-      clearTimeout(request.timeout);
-      request = null;
-      const result = m.result?.structuredContent;
-      if (m.error || m.result?.isError || !result) {
-        problem(m.error?.message || m.result?.content?.[0]?.text || "请刷新后重试。");
-        return;
-      }
-      set("stamp", time(Date.now()) + " 更新");
-      if (stage === "scan") {
-        inventory = result;
-        drawStorage();
-        receipt = "";
-      } else if (stage === "preview") drawPreview({ ...result, library: selected });
-      else if (stage === "protect") {
-        receipt = result.protectedUntil ? "已开启清理保护。" : "已解除保护，未删除任何内容。";
-        storageRequest("scan");
-      } else {
-        if (result.ended && filter === "lost") filter = "0";
-        receipt = result.ended
-          ? "已结束失联团队，未删除任何数据。请另选清理范围。"
-          : "已移除 " +
-            result.workspaces +
-            " 个工作区、" +
-            result.threads +
-            " 条子会话" +
-            (result.boardRemoved ? "和团队看板" : "") +
-            "。已核实移除的文件合计 " +
-            format(result.removedBytes) +
-            "。";
-        preview = null;
-        storageRequest("scan");
-      }
-    }
-    let previous;
-    function render(data) {
-      if (!data?.members || !data?.messages) return;
-      set("stamp", time(Date.now()) + " 更新");
-      const empty = data.status === "EMPTY";
-      set("notice", empty ? "在当前聊天中使用 $swarm 发起任务，成员和消息会显示在这里。" : "");
-      const key = JSON.stringify(data);
-      if (key === previous) return;
-      previous = key;
-      set("state", empty ? "未启动" : data.status === "ACTIVE" ? "运行中" : "已结束");
-      set("title", data.title || "当前会话");
-      const working = data.members.filter((m) => m.state === "working").length;
-      set(
-        "summary",
-        empty ? "" : working + " 人工作中 · " + data.members.length + " 名成员 · " + data.headSeq + " 条消息"
-      );
-      el("team").replaceChildren(
-        ...data.members.map((m) => {
-          const row = node("article", "", "row");
-          row.append(
-            node("b", m.name),
-            node("small", m.role === "coordinator" ? "协调者" : "成员"),
-            node("span", states[m.state] || m.state)
-          );
-          return row;
-        })
-      );
-      el("feed").replaceChildren(
-        ...data.messages.map((m) => {
-          const entry = node("article", ""),
-            row = node("div", "", "row"),
-            body = node("p", "");
-          row.append(
-            node("b", m.author),
-            node("small", "#" + m.seq + " · " + m.channel),
-            node("time", time(m.time))
-          );
-          for (const part of m.text.split(/(@[\w#-]+)/g))
-            body.append(part.startsWith("@") ? node("mark", part) : part);
-          entry.append(row, body);
-          return entry;
-        })
-      );
-      if (!empty && !data.messages.length) el("feed").append(node("p", "等待第一条消息。", "meta"));
-      if (data.headSeq > data.messages.length)
-        el("feed").append(node("p", "显示最近 " + data.messages.length + " 条消息", "meta"));
-    }
-    let ready = false,
-      id = 0,
-      pending = 0,
-      last = 0;
-    const send = (msg) => parent.postMessage({ jsonrpc: "2.0", ...msg }, "*");
-    function refresh() {
-      if (screen === "storage" || !ready || document.hidden || (pending && Date.now() - last < 12000)) return;
-      last = Date.now();
-      pending = ++id;
-      send({ id, method: "tools/call", params: { name: "swarm_dashboard", arguments: {} } });
-    }
-    function connect() {
-      send({
-        id: ++id,
-        method: "ui/initialize",
-        params: {
-          appInfo: { name: "Swarm", version: "1.0.0" },
-          appCapabilities: {},
-          protocolVersion: "2026-01-26"
-        }
-      });
-    }
-    window.addEventListener("message", (event) => {
-      const m = event.data;
-      if (event.source !== parent || m?.jsonrpc !== "2.0") return;
-      if (request && m.id === request.id && !m.method) {
-        handleStorage(m);
-        return;
-      }
-      if (m.method === "ui/notifications/tool-result") {
-        render(m.params?.structuredContent);
-        return;
-      }
-      if (m.method === "ui/resource-teardown") {
-        ready = false;
-        send({ id: m.id, result: {} });
-        return;
-      }
-      if (m.method || m.id !== id) return;
-      if (!ready) {
-        if (m.error) {
-          set("notice", "连接失败，点击刷新重试。");
-          return;
-        }
-        ready = true;
-        send({ method: "ui/notifications/initialized", params: {} });
-        refresh();
-      } else if (m.id === pending) {
-        pending = 0;
-        if (!m.result?.structuredContent) set("notice", "暂时无法刷新，稍后重试。");
-        else render(m.result.structuredContent);
-      }
-    });
-    el("refresh").onclick = () =>
-      !ready ? connect() : screen === "storage" ? storageRequest("scan") : refresh();
-    document.addEventListener("visibilitychange", refresh);
-    setInterval(refresh, 5000);
-    connect();
-  </script>
-</html>
+  <main><section id="storage" aria-live="polite"></section></main>
+</template>
+<div id="management" hidden></div>
