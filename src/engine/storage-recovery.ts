@@ -31,13 +31,13 @@ export async function disconnectBlock(team: SwarmRecord, members: MemberRecord[]
     if (!Number.isSafeInteger(team.ownerPid) || team.ownerPid < 1) return unknown("无法核对进程");
     try {
       process.kill(team.ownerPid, 0);
-      return running("所属进程仍在运行（PID " + team.ownerPid + "）");
+      return running("登记的进程号仍在使用（PID " + team.ownerPid + "）");
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ESRCH") return unknown("无法核对进程");
     }
   }
   if (Date.now() - Math.max(team.updatedAtMs, ...members.map((m) => m.updatedAtMs)) < 300000)
-    return { reason: "最近 5 分钟仍有活动", suggestion: "等待至少 5 分钟，再刷新核验失联状态。" };
+    return { reason: "最近 5 分钟有记录更新", suggestion: "等待至少 5 分钟，再刷新核验失联状态。" };
   if (!team.boardUrl && team.ownerPid == null) return unknown("没有足够的进程或看板信息");
   if (team.boardUrl && !(await closedPort(team.boardUrl))) return unknown("看板仍在线或无法确定连接状态");
   return null;

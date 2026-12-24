@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Library } from "./storage-libraries.js";
-import type { Plan, Scope, StorageManager } from "./storage-manager.js";
+import type { CleanupItem, Plan, Scope, StorageManager } from "./storage-manager.js";
 import type { CacheKind } from "./storage-cache.js";
 
 export type Target = { library: Library; id: string };
@@ -17,10 +17,43 @@ type Batch = {
 };
 export const message = (error: unknown) => (error instanceof Error ? error.message : "操作失败，请重新核验");
 
+type Result = Target & {
+  status: string;
+  reason?: string;
+  removedBytes?: number;
+  caches?: number;
+};
+type Progress = {
+  id: string;
+  scope: Scope;
+  stage: "verifying" | "checking" | "deleting" | "finished";
+  teamIndex: number;
+  teamCount: number;
+  excludedTeams: number;
+  team: (Target & { title: string }) | null;
+  current: CleanupItem | null;
+  total: number;
+  completed: number;
+  skipped: number;
+  failed: number;
+  remaining: number;
+  remainingBytes: number;
+  removedBytes: number;
+  finishedAt?: number;
+  results?: Result[];
+};
+
+function itemCount(plan: Plan) {
+  return plan.workspaces.length + plan.threads.length + plan.caches.length + Number(plan.scope === "all");
+}
+
 // One owner-bound preview per chat across both libraries, not one ticket per row.
 // The model sees only the manifest. Only the panel receives the execution token.
 export class StorageBatch {
   private readonly tickets = new Map<string, Batch>();
+  // The id identifies a read-only receipt. It cannot be used to confirm a deletion.
+  private readonly jobs = new Map<string, { state: Progress; done: Promise<void> }>();
+  private closing = false;
   constructor(private readonly get: (library: Library) => StorageManager) {}
 
   pending(owner: string) {
@@ -64,28 +97,117 @@ export class StorageBatch {
     return manifest;
   }
 
-  async commit(owner: string, token: string, discard: boolean) {
+  progress(owner: string, id: string = "latest") {
+    const state = this.jobs.get(owner)?.state;
+    if (id !== "latest" && state?.id !== id) throw Error("清理进度不可用，请刷新存储核对结果");
+    return state ? structuredClone(state) : null;
+  }
+
+  async stop() {
+    this.closing = true;
+    await Promise.all(Array.from(this.jobs.values(), (job) => job.done));
+  }
+
+  start(owner: string, token: string, discard: boolean) {
+    if (this.closing) throw Error("服务正在关闭");
+    const previous = this.jobs.get(owner);
+    if (previous && previous.state.stage !== "finished") throw Error("此聊天已有清理任务，请查看进度");
     const ticket = this.pending(owner);
     if (!ticket || ticket.batchToken !== token) throw Error("确认已失效，请重新预览");
     if (!discard && ticket.plans.some((p) => p.workspaces.length))
       throw Error("请单独确认丢弃独立目录内的全部成果");
     this.cancel(owner);
-    const results: (Target & { status: string; reason?: string; removedBytes?: number })[] = [
-      ...ticket.skipped
-    ];
+    const total = ticket.plans.reduce((n, plan) => n + itemCount(plan), 0);
+    const state: Progress = {
+      id: randomUUID(),
+      scope: ticket.scope,
+      stage: "verifying",
+      teamIndex: 0,
+      teamCount: ticket.plans.length,
+      excludedTeams: ticket.skipped.length,
+      team: null,
+      current: null,
+      total,
+      completed: 0,
+      skipped: 0,
+      failed: 0,
+      remaining: total,
+      remainingBytes: ticket.plans.reduce((n, plan) => n + plan.bytes, 0),
+      removedBytes: 0
+    };
+    const done = this.run(ticket, discard, state).then(() => {
+      setTimeout(() => {
+        if (this.jobs.get(owner)?.state === state) this.jobs.delete(owner);
+      }, 600_000).unref();
+    });
+    this.jobs.set(owner, { state, done });
+    return structuredClone(state);
+  }
+
+  // Existing clients still wait for a single final receipt.
+  async commit(owner: string, token: string, discard: boolean) {
+    this.start(owner, token, discard);
+    const job = this.jobs.get(owner)!;
+    await job.done;
+    return { results: job.state.results! };
+  }
+
+  private async run(ticket: Batch, discard: boolean, state: Progress) {
+    const results: Result[] = [...ticket.skipped];
     for (const { library, ...plan } of ticket.plans) {
       const target = { library, id: plan.id };
+      state.team = { ...target, title: plan.title };
+      state.teamIndex++;
+      state.stage = "verifying";
+      state.current = null;
+      const before = state.completed;
+      const bytesBefore = state.removedBytes;
       let started = false;
       try {
         const manager = this.get(library);
-        const result = await manager.execute(plan, discard, () => {
-          started = true;
-        });
+        const result = await manager.execute(
+          plan,
+          discard,
+          () => {
+            started = true;
+            state.stage = "deleting";
+          },
+          (stage, item) => {
+            if (stage === "checking") {
+              state.stage = stage;
+              state.current = item;
+            } else {
+              state.completed++;
+              state.remaining--;
+              state.removedBytes += item.bytes;
+              state.remainingBytes -= item.bytes;
+            }
+          }
+        );
         results.push({ ...target, status: "ok", ...result });
       } catch (e) {
-        results.push({ ...target, status: started ? "failed" : "skipped", reason: message(e) });
+        // A failed team may already have removed some of its items. Keep those
+        // successes, account for the failed item and skip the untouched tail.
+        const completed = state.completed - before;
+        const removedBytes = state.removedBytes - bytesBefore;
+        const unprocessed = itemCount(plan) - completed;
+        const failed = Number(started && unprocessed > 0);
+        state.failed += failed;
+        state.skipped += unprocessed - failed;
+        state.remaining -= unprocessed;
+        state.remainingBytes -= plan.bytes - removedBytes;
+        results.push({
+          ...target,
+          status: started ? "failed" : "skipped",
+          reason: message(e),
+          removedBytes,
+          ...(plan.scope === "cache" ? { caches: completed } : {})
+        });
       }
     }
-    return { results };
+    state.stage = "finished";
+    state.finishedAt = Date.now();
+    state.current = null;
+    state.results = results;
   }
 }

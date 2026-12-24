@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
-import { it, expect, afterEach } from "vitest";
+import { it, expect, afterEach, vi } from "vitest";
 import { SwarmStore } from "../../src/store/swarm-store.js";
 import { StorageLibraries } from "../../src/engine/storage-libraries.js";
 import { storageCall } from "../../src/mcp/storage.js";
@@ -150,7 +150,7 @@ for (const mode of ["branch", "share"] as const) {
     expect(fs.readFileSync(path.join(repo, "a"), "utf8")).toBe("original");
   });
 }
-it("locks ACTIVE, including idle teams, and rechecks before deletion", async () => {
+it("locks ACTIVE and unfinished turns, not old member labels, and rechecks before deletion", async () => {
   const { preview, service, swarmId, store, deleted } = await setup();
   const { token } = await preview("history");
   store.setSwarmStatus(swarmId, "ACTIVE");
@@ -158,6 +158,8 @@ it("locks ACTIVE, including idle teams, and rechecks before deletion", async () 
   await expect(preview("all")).rejects.toThrow();
   store.setSwarmStatus(swarmId, "COMPLETED");
   store.updateMemberRuntime(swarmId, "dev#1", { runState: "waiting" });
+  expect((await preview("workspace")).workspaces).toHaveLength(1);
+  store.updateMemberRuntime(swarmId, "dev#1", { activeTurnId: "turn-in-flight" });
   await expect(preview("workspace")).rejects.toThrow();
   expect(deleted).toEqual([]);
 });
@@ -436,6 +438,96 @@ function cacheFixture(dir: string) {
   return { write, artifact, picture, store, dependency, source };
 }
 
+it("tracks real cleanup progress across a blocked host call, partial failure and reconnect", async () => {
+  const { swarmId: id, home, store, host, deleted, dir, file } = await setup();
+  const libs = new StorageLibraries(store, host as unknown as IAppServerClient, home, home, new Set());
+  async function call(name: string, args: object, owner = "operator") {
+    const r = await storageCall(libs, owner, name, args);
+    if (!("structuredContent" in r)) throw Error(r.content[0]!.text);
+    return r.structuredContent as any;
+  }
+  const target = { id, library: "current" };
+  const { batchToken, plans } = await call("swarm_storage", {
+    scope: "all", targets: [target, { ...target, id: "gone" }]
+  });
+  const start = { batchToken, track: true, discardWorkspaces: true };
+  const original = host.request;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let entered = false;
+  host.fail = true;
+  host.request = async (method, params) => {
+    if (method === "thread/delete" && params.threadId === "template") {
+      entered = true;
+      await gate;
+    }
+    return original(method, params);
+  };
+  try {
+    await expect(call("swarm_cleanup", start, "other")).rejects.toThrow();
+    await expect(call("swarm_cleanup", { batchToken, track: true })).rejects.toThrow(/丢弃/);
+    const { progress: initial } = await call("swarm_cleanup", start);
+    expect(initial).toMatchObject({
+      scope: "all", total: 4, completed: 0, remaining: 4, remainingBytes: plans[0].bytes,
+      stage: "verifying", teamIndex: 1, teamCount: 1, excludedTeams: 1
+    });
+    expect(JSON.stringify(initial)).not.toContain(batchToken);
+    await expect(call("swarm_cleanup", start)).rejects.toThrow();
+    await expect(call("swarm_manage", { action: "list", progress: initial.id })).rejects.toThrow();
+    await vi.waitFor(() => expect(entered).toBe(true), { timeout: 5000 });
+    const read = (progress: string, who?: string) => call("swarm_storage", { progress }, who);
+    expect((await read("latest", "other")).progress).toBeNull();
+    await expect(read(initial.id, "other")).rejects.toThrow();
+    const { progress: live } = await read(initial.id);
+    const left = fs.statSync(file("template")).size;
+    expect(live).toMatchObject({
+      stage: "deleting", completed: 2, remaining: 2, remainingBytes: left, removedBytes: plans[0].bytes - left,
+      team: target, current: { kind: "history", name: "template" }
+    });
+    expect((await read("latest")).progress).toEqual(live);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(deleted).toEqual(["worker"]);
+    expect(initial.completed).toBe(0);
+    release();
+    await libs.stop();
+    const { progress: final } = await read(initial.id);
+    expect(final).toMatchObject({
+      stage: "finished", completed: 2, failed: 1, skipped: 1, remaining: 0, remainingBytes: 0,
+      removedBytes: live.removedBytes, current: null
+    });
+    expect(final.results.map((r: any) => r.status)).toEqual(["skipped", "failed"]);
+    expect(final.results[1].removedBytes).toBe(live.removedBytes);
+    expect(fs.existsSync(file("template"))).toBe(true);
+    expect(store.getSwarm(id)).toBeTruthy();
+  } finally {
+    release();
+    await libs.stop();
+    libs.close();
+  }
+});
+
+it("counts changed targets as skipped, never as removed bytes or unprocessed work", async () => {
+  const { home, store, host, swarmId: id, dir } = await setup();
+  const { artifact } = cacheFixture(dir);
+  const libs = new StorageLibraries(store, host as unknown as IAppServerClient, home, home, new Set());
+  try {
+    await libs.batch.preview("owner", [{ library: "current", id }], "cache");
+    const batchToken = libs.batch.pending("owner")!.batchToken;
+    fs.writeFileSync(artifact, "changed");
+    const result = await storageCall(libs, "owner", "swarm_cleanup", { batchToken, track: true });
+    expect("structuredContent" in result).toBe(true);
+    await libs.stop();
+    const last = await storageCall(libs, "owner", "swarm_storage", { progress: "latest" });
+    expect(last).toMatchObject({ structuredContent: { progress: {
+      stage: "finished", total: 2, remaining: 0, completed: 0, skipped: 2, failed: 0, removedBytes: 0
+    } } });
+    expect(fs.readFileSync(artifact, "utf8")).toBe("changed");
+  } finally {
+    await libs.stop();
+    libs.close();
+  }
+});
+
 for (const mode of ["branch", "share"] as const)
   it("inventories nested caches once and only clears the selected type in " + mode, async () => {
     const { dir, store, service, swarmId: id, deleted, home, host } = await setup(mode);
@@ -597,7 +689,7 @@ it("retains files created during the final workspace host read", async () => {
   expect(fs.readFileSync(path.join(dir, "last-minute"), "utf8")).toBe("important");
 });
 
-it("keeps a locked completed team's cache candidates out of the actionable manifest", async () => {
+it("a historical coordinator label does not require repair before cache preview", async () => {
   const { dir, service, swarmId: id, store, deleted } = await setup();
   const { artifact } = cacheFixture(dir);
   // Reproduce a historical record in which a wait overwrote the terminal member state.
@@ -606,17 +698,44 @@ it("keeps a locked completed team's cache candidates out of the actionable manif
   store.setSwarmStatus(id, "COMPLETED");
   const batch = new StorageBatch(() => service);
   const result = await batch.preview("operator", [{ library: "current", id }], "cache", "rust");
-  expect(result.plans).toEqual([]);
-  expect(batch.pending("operator")).toBeUndefined();
-  expect(result.skipped[0]).toMatchObject({
-    reason: expect.stringContaining("coordinator#1"),
-    observed: {
-      originId: "main",
-      bytes: 6,
-      caches: [{ kind: "rust", instance: "dev#1" }]
-    }
+  expect(result.plans[0]).toMatchObject({ originId: "main", bytes: 6, caches: [{ kind: "rust", instance: "dev#1" }] });
+  expect(result.skipped).toEqual([]);
+  store.updateMemberRuntime(id, "dev#1", { activeTurnId: "turn-in-flight" });
+  const locked = await batch.preview("operator", [{ library: "current", id }], "cache", "rust");
+  expect(locked.skipped[0]).toMatchObject({
+    reason: expect.stringContaining("dev#1"),
+    observed: { originId: "main", bytes: 6, caches: [{ kind: "rust", instance: "dev#1" }] }
   });
+  expect(batch.pending("operator")).toBeUndefined();
   expect(fs.existsSync(artifact)).toBe(true);
   expect(deleted).toEqual([]);
   expect(store.getMemberByInstanceId(id, "coordinator#1")?.runState).toBe("working");
+});
+
+it("cleans only cache on a disconnected registration, rechecking ownership without ending it", async () => {
+  const { home, dir, store, swarmId: id, deleted } = await setup();
+  const { artifact } = cacheFixture(dir);
+  const owned = new Set<string>();
+  const host = {
+    request: async (_: string, { threadId }: { threadId: string }) =>
+      ({ thread: { id: threadId, status: { type: "notLoaded" } } })
+  } as unknown as IAppServerClient;
+  const service = new StorageManager(store, host, home, home, { owned });
+  store.setSwarmBoardEndpoint(id, null, null);
+  store.setSwarmStatus(id, "ACTIVE", 1);
+  for (const member of store.listMembers(id))
+    store.updateMemberRuntime(id, member.instanceId, { runState: "working" }, 2);
+  expect((await service.scan()).teams[0]).toMatchObject({ canCleanCache: true, canArchive: true });
+  const preview = () => service.preview("operator", id, "cache", "rust");
+  const first = await preview();
+  owned.add(id);
+  await expect(service.confirm("operator", first.token)).rejects.toThrow();
+  expect(fs.existsSync(artifact)).toBe(true);
+  owned.clear();
+  await expect(service.plan(id, "all")).rejects.toThrow();
+  await service.confirm("operator", (await preview()).token);
+  expect(store.getSwarm(id)?.status).toBe("ACTIVE");
+  expect(fs.existsSync(artifact)).toBe(false);
+  expect(fs.existsSync(dir)).toBe(true);
+  expect(deleted).toEqual([]);
 });

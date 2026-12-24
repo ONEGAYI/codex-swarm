@@ -33,7 +33,8 @@ export const storageTools = [
         scope: { type: "string", enum: [...scopes, "recover"] },
         cacheKind: manageTool.inputSchema.properties.cacheKind,
         targets: manageTool.inputSchema.properties.targets,
-        cancelBatch: { type: "boolean" }
+        cancelBatch: { type: "boolean" },
+        progress: { type: "string", description: "只读查询此聊天的清理进度：latest 或任务 ID。" }
       },
       additionalProperties: false
     },
@@ -61,6 +62,7 @@ export const storageTools = [
         library: field,
         token: { type: "string" },
         batchToken: { type: "string" },
+        track: { type: "boolean" },
         discardWorkspaces: { type: "boolean" }
       },
       additionalProperties: false
@@ -91,15 +93,27 @@ export async function storageCall(
       }
       if (name === "swarm_cleanup") {
         const batch = z
-          .object({ batchToken: z.string().uuid(), discardWorkspaces: z.boolean().default(false) })
+          .object({
+            batchToken: z.string().uuid(),
+            discardWorkspaces: z.boolean().default(false),
+            track: z.boolean().optional()
+          })
           .strict()
           .safeParse(args);
-        if (batch.success)
-          return storage.batch.commit(owner, batch.data.batchToken, batch.data.discardWorkspaces);
+        if (batch.success) {
+          const { batchToken, discardWorkspaces, track } = batch.data;
+          if (track) return { progress: storage.batch.start(owner, batchToken, discardWorkspaces) };
+          return storage.batch.commit(owner, batchToken, discardWorkspaces);
+        }
         const { library, token, discardWorkspaces } = confirm.parse(args);
         return storage.get(library).confirm(owner, token, discardWorkspaces);
       }
       if (name !== "swarm_storage") throw Error("未知存储操作");
+      const progress = z
+        .object({ progress: z.union([z.literal("latest"), z.string().uuid()]) })
+        .strict()
+        .safeParse(args);
+      if (progress.success) return { progress: storage.batch.progress(owner, progress.data.progress) };
       if (z.object({}).strict().safeParse(args).success)
         return { ...(await storage.scan()), pending: storage.batch.pending(owner) };
       if (

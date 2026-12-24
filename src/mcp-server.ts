@@ -406,7 +406,7 @@ export async function startSwarmMcpServer(
       calls.clear();
       reader.close();
       board.close();
-      const archiveStopped = storage.stop();
+      const storageStopped = storage.stop();
       monitor.stop();
       webServer?.close();
       if (httpServer) {
@@ -419,11 +419,12 @@ export async function startSwarmMcpServer(
           store.setSwarmBoardEndpoint(sid, null, null);
         } catch {}
       }
+      // Confirmed cleanup may still be reading or removing child threads.
+      await storageStopped;
       // Flush WAL early before awaiting child process teardown so abrupt parent termination leaves a clean DB.
       try { store.checkpoint(); } catch {}
       await lifecycle.shutdown().catch(() => undefined);
       await appServer.close().catch(() => undefined);
-      await archiveStopped;
       storage.close();
       try { store.close(); } catch {}
     })();

@@ -6,6 +6,7 @@ import { applyStaticTranslations, formatState, formatSwarmStatus, t, toggleLocal
 import { createPanel } from "./panel-client.js";
 
 const panel = document.documentElement.hasAttribute("data-panel") ? createPanel(refresh, () => graph.stop()) : null;
+const viewport = $("current-team") ?? document.documentElement;
 const confirmStop = text => panel ? panel.confirmStop(text) : confirm(text);
 const params = new URLSearchParams(location.search);
 const token = params.get("token") || "";
@@ -294,7 +295,7 @@ function connect() {
   });
   on("message_posted", ({ message }) => {
     if (!state.status || state.messages.some((m) => m.seq === message.seq)) return;
-    const follow = state.tab === "board" && document.documentElement.scrollHeight - window.innerHeight - window.scrollY < 60;
+    const follow = state.tab === "board" && viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 60;
     state.messages.push(message);
     state.messages.sort((a, b) => a.seq - b.seq);
     state.status.head_seq = Math.max(state.status.head_seq, message.seq);
@@ -303,7 +304,7 @@ function connect() {
     markOrRender("members", renderMembersList);
     markOrRender("board", () => board.render(message));
     markOrRender("graph", () => graph.render());
-    if (follow) window.scrollTo(0, document.body.scrollHeight);
+    if (follow) viewport.scrollTop = viewport.scrollHeight;
   });
   on("member_updated", ({ member }) => {
     if (!state.status) return;
@@ -411,7 +412,7 @@ function selectTab(name) {
   }
   if (state.dirty[name] || name === "graph") flushActiveTab();
   else if (name === "board") board.syncInput();
-  window.scrollTo(0, name === "board" ? document.body.scrollHeight : 0);
+  viewport.scrollTop = name === "board" ? viewport.scrollHeight : 0;
 }
 
 function openMemberDrawer(memberId) {

@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.8.0`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.8.2`).
 
 ---
 
@@ -32,12 +32,12 @@ src/
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
 │   ├── owned-directories.ts        # Windows lease directory creation, preflight and identity checks
 │   ├── roster-manager.ts           # Worker spawn (fork/cold), batch add, model hot-swap, & cascade kill
-│   ├── storage-archive.ts           # Archive eligibility and per-session diagnostics
+│   ├── storage-archive.ts           # Manual eligibility vs. unattended archive diagnostics
 │   ├── storage-recovery.ts          # Disconnected host checks
 │   ├── storage-repair.ts            # Evidence and one-shot review for stale coordinator flags on closed teams
 │   ├── storage-libraries.ts         # Current and legacy catalogs, scheduling and policy
 │   ├── storage-manager.ts           # Inventory, revisions and cleanup execution
-│   ├── storage-batch.ts             # Chat-scoped previews and per-team receipts
+│   ├── storage-batch.ts             # Chat-scoped previews, per-item cleanup progress and team receipts
 │   ├── storage-cache.ts             # Cargo and Node directory identification
 │   ├── storage-workspace.ts         # Managed directory, Git and removal checks
 │   ├── turn-driver.ts              # Turn execution, streaming deltas/diffs, compaction/quota handling
@@ -48,6 +48,7 @@ src/
 │   └── workspace-ops.ts            # Per-turn fileChange & diff auditing against owned_paths leases
 ├── mcp/
 │   ├── manage.ts                   # Coordinator storage queries and management
+│   ├── panel.ts                    # MCP App entrypoint and per-process snapshot of the packaged HTML
 │   ├── storage.ts                  # Panel previews, confirmation and storage tool routing
 │   ├── tool-schemas.ts             # Strict schemas for core coordinator and worker tools
 │   └── tool-dispatch.ts            # MCP tools/call dispatcher & structured error payload formatter
@@ -93,7 +94,11 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 - `monitor_alerts`: Active/resolved stall, compaction, and dependency-cycle tracking keys.
 - `storage_policy` holds per-library idle thresholds in the current database. `storage_protection` and `storage_archive` are local to the owning library. The latter records the last archive/restore time independently of board activity.
 
-MCP startup and hourly sweeps share the panel's archive assessment. The final SQLite transaction checks the team, member and archive-time snapshot and protection before closing a verified disconnected team or archiving a completed one. No automatic path removes workspaces, deletes threads or archives Codex chats. `swarm_manage` prepares deletion manifests; the panel obtains the one-use confirmation token scoped to its connection and thread. Each target is rechecked separately.
+MCP startup and hourly sweeps share the panel's archive assessment. Historical member labels do not establish liveness. A missing coordinator registration or unloaded thread restricts unattended archival only. Manual archival checks service ownership, outstanding turns, host activity and explicit retention. The final SQLite transaction rechecks the snapshot before closing a disconnected registration or archiving a completed team. No automatic path deletes data or archives Codex chats.
+
+`swarm_manage` prepares manifests; only the panel receives the one-use confirmation token scoped to its connection and thread. Cache-only cleanup can target disconnected registrations without ending them. It rechecks the service before each removal. Workspace, history and full deletion still require a completed or archived team.
+
+With `track: true`, the panel submits the batch once via `swarm_cleanup` and reads the progress of that job via `swarm_storage`. A progress ID grants no write access. State is scoped to the same connection and thread. A remounted panel can reattach using `progress: "latest"`. Only verified removals count as completed; failed and skipped items are accounted for separately. The latest receipt expires after ten minutes or when superseded. Shutdown waits for accepted work before closing the app server and databases.
 
 ### Hybrid Pull & Byte Budgets
 

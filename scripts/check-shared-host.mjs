@@ -222,7 +222,14 @@ try {
     assert.ok(!(await call(a, "swarm_storage")).pending);
     const { batchToken } = (await call(b, "swarm_storage")).pending;
     await assert.rejects(call(a, "swarm_cleanup", { batchToken }), /失效/);
-    const cleaned = await call(b, "swarm_cleanup", { batchToken });
+    const { progress } = await call(b, "swarm_cleanup", { batchToken, track: true });
+    assert.equal(progress.total, 1);
+    assert.equal(progress.team.id, third.swarm_id);
+    assert.equal((await call(a, "swarm_storage", { progress: "latest" })).progress, null);
+    const { progress: cleaned } = await call(b, "swarm_storage", { progress: progress.id });
+    assert.equal(cleaned.stage, "finished");
+    assert.equal(cleaned.completed, 1);
+    assert.equal(cleaned.remaining, 0);
     assert.equal(cleaned.results[0].boardRemoved, true);
     assert.equal((await status(b)).swarm_id, second.swarm_id);
     assert.equal((await call(b, "swarm_storage")).teams.some(t => t.id === third.swarm_id), false);

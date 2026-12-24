@@ -32,6 +32,7 @@ function artifacts(message, pathFor) {
 }
 
 export function discussion(state, api, pathFor, onOlderLoaded) {
+  const viewport = $("current-team") ?? document.documentElement;
   const feed = $("message-feed"), search = $("search-filter"), channel = $("channel-filter"), kind = $("kind-filter");
   const composer = $("composer-form"), input = $("composer-text"), feedback = $("composer-feedback");
   const olderBar = $("older-bar"), loadOlderBtn = $("load-older"), olderStatus = $("older-status");
@@ -166,8 +167,8 @@ export function discussion(state, api, pathFor, onOlderLoaded) {
     loadingOlder = true;
     olderStatus.textContent = "";
     syncOlderBar();
-    const prevHeight = document.documentElement.scrollHeight;
-    const prevY = window.scrollY;
+    const prevHeight = viewport.scrollHeight;
+    const prevY = viewport.scrollTop;
     try {
       const result = await api(`messages?before=${firstSeq}&limit=100`);
       if (session !== state.session) return;
@@ -179,8 +180,8 @@ export function discussion(state, api, pathFor, onOlderLoaded) {
       }
       state.hasMoreMessages = Boolean(result.hasMore) && (state.messages[0]?.seq ?? 1) > 1;
       render();
-      const delta = document.documentElement.scrollHeight - prevHeight;
-      if (delta > 0 && state.tab === "board") window.scrollTo(0, prevY + delta);
+      const delta = viewport.scrollHeight - prevHeight;
+      if (delta > 0 && state.tab === "board") viewport.scrollTop = prevY + delta;
       onOlderLoaded?.();
     } catch (err) {
       if (session === state.session) olderStatus.textContent = t("board.loadOlderFailed", { message: err.message });
@@ -278,7 +279,7 @@ export function discussion(state, api, pathFor, onOlderLoaded) {
         steered: result.steered_targets?.length || 0,
         interrupted: result.interrupted_targets?.length || 0
       });
-      if (state.tab === "board") window.scrollTo(0, document.body.scrollHeight);
+      if (state.tab === "board") viewport.scrollTop = viewport.scrollHeight;
     } catch (err) {
       if (session === state.session) feedback.textContent = t("composer.sendFailed", { message: err.message });
     } finally {
