@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.7.1`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.8.0`).
 
 ---
 
@@ -34,6 +34,7 @@ src/
 │   ├── roster-manager.ts           # Worker spawn (fork/cold), batch add, model hot-swap, & cascade kill
 │   ├── storage-archive.ts           # Archive eligibility and per-session diagnostics
 │   ├── storage-recovery.ts          # Disconnected host checks
+│   ├── storage-repair.ts            # Evidence and one-shot review for stale coordinator flags on closed teams
 │   ├── storage-libraries.ts         # Current and legacy catalogs, scheduling and policy
 │   ├── storage-manager.ts           # Inventory, revisions and cleanup execution
 │   ├── storage-batch.ts             # Chat-scoped previews and per-team receipts

@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.7.1-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.8.0-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -191,7 +191,7 @@ $swarm 先落地共享类型与契约文件，再按 inherit + owned_paths 一�
 | `post_message` | 主控 & Worker | 向 `main` 或 `#channel` 发帖，支持 `kind`（`contract`/`decision`/`discovery`/`question`/`review`/`blocker`/`done`）、`delivery`（默认 `queue`；`steer`/`interrupt` 仅限主控或上级）与结构化 `artifacts` |
 | `read_board` | 主控 & Worker | 增量拉取（`since`）、精确无截断读取（`seqs`）、按频道/类型筛选、`16 KB` 分页预算与成员游标状态（`status: true`） |
 | `swarm_wait` | 仅主控 | 基于 `since` 的事件驱动等待（`wait_until: "mention" \| "all_idle"`），每 30 秒推送进度心跳，遇到紧急阻塞或提问立即唤醒 |
-| `swarm_manage` | 仅主控 | 跨会话查询和诊断、归档、恢复、设置保护期与自动归档策略、准备删除清单 |
+| `swarm_manage` | 仅主控 | 跨会话查询和诊断、[核验并修复历史协调者状态](docs/shared-host.zh-CN.md#核验并修复历史协调者状态)、归档、恢复、设置保护期与自动归档策略、准备删除清单 |
 
 ### 归档与存储管理
 

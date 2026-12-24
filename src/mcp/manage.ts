@@ -20,6 +20,8 @@ export const targets = z
     "重复的团队"
   );
 const request = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("verify_repair"), ...target.shape }).strict(),
+  z.object({ action: z.literal("repair"), ...target.shape, reviewId: z.string().uuid() }).strict(),
   z
     .object({
       action: z.literal("list"),
@@ -57,12 +59,24 @@ const request = z.discriminatedUnion("action", [
 export const manageTool = {
   name: "swarm_manage",
   description:
-    "协调者跨会话管理 Swarm 存储。list 查询、统计并诊断，默认返回 30 项。仅按用户授权修改：archive 逻辑归档（会结束经核验的失联团队），restore 恢复到已结束，protect 保护 -1 永久/0 解除/7/30 天，policy 设置指定库空闲归档天数（0 关闭）。preview_delete 仅准备删除清单；调用 swarm_dashboard，用户在存储管理中核对并确认。不可代替用户确认或用 CLI 绕过。各项操作须使用 list 返回的 library 和 id。",
+    "协调者跨会话管理 Swarm 存储。list 查询、统计并诊断，默认返回 30 项。verify_repair 用 library 和 id 核验已结束团队的协调者异常，只有 repairable=true 且用户明确授权时才能用 repair 修复。仅按用户授权修改：archive 逻辑归档（会结束经核验的失联团队），restore 恢复到已结束，protect 保护 -1 永久/0 解除/7/30 天，policy 设置指定库空闲归档天数（0 关闭）。preview_delete 仅准备删除清单；调用 swarm_dashboard，用户在存储管理中核对并确认。不可代替用户确认或用 CLI 绕过。操作目标须使用 list 返回的 library 和 id。",
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["list", "archive", "restore", "protect", "policy", "preview_delete"] },
+      action: {
+        type: "string",
+        enum: ["list", "archive", "restore", "protect", "policy", "preview_delete", "verify_repair", "repair"]
+      },
       library: { type: "string", enum: libraries },
+      id: {
+        type: "string",
+        description: "仅用于历史核验与修复：单个已结束团队的完整 ID，须同时传 library。"
+      },
+      reviewId: {
+        type: "string",
+        description:
+          "仅 repair：用户授权后使用同一连接、同一团队 verify_repair 返回的单次核验凭证。修复只改协调者状态，不归档、不删除。"
+      },
       targets: {
         type: "array",
         minItems: 1,
@@ -106,6 +120,13 @@ export const manageTool = {
 
 export async function manage(storage: StorageLibraries, owner: string, args: unknown) {
   const input = request.parse(args);
+  if (input.action === "verify_repair")
+    return { library: input.library, ...(await storage.get(input.library).reviewRepair(owner, input.id)) };
+  if (input.action === "repair") {
+    const result = await storage.get(input.library).applyRepair(owner, input.id, input.reviewId);
+    storage.batch.invalidate({ id: input.id, library: input.library });
+    return { library: input.library, ...result };
+  }
   if (input.action === "policy") return { policy: storage.setPolicy(input.library, input.days) };
   if (input.action === "list") {
     const { teams, policy, warning, sizes, orphans } = await storage.scan();

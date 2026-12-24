@@ -687,6 +687,37 @@ export class SwarmStore {
     if (until === -1 || until > Date.now()) throw new Error("团队处于保留期，请先在存储管理中解除保护");
   }
 
+  // Keep this snapshot internal: the team record may contain the live board token.
+  public repairState(id: string) {
+    const team = this.requireSwarm(id);
+    const done = this.db.prepare(
+      `SELECT created_at_ms FROM messages WHERE swarm_id=? AND seq=? AND kind='done'
+       AND sender_instance_id=? AND mentions_json='[]'
+       AND NOT EXISTS (SELECT 1 FROM messages WHERE swarm_id=? AND seq>?)`
+    ).get(id, team.headSeq, COORDINATOR_INSTANCE_ID, id, team.headSeq);
+    return {
+      team, members: this.listMembers(id), doneAt: done ? Number(done.created_at_ms) : null,
+      protection: this.protectionRevision(id), until: this.protectedUntil(id), archive: this.archiveTime(id),
+      reused: !!team.coordinatorThreadId && !!this.findActiveSwarmByCoordinatorThread(team.coordinatorThreadId)
+    };
+  }
+
+  public repairStoppedCoordinator(id: string, snapshot: string) {
+    this.tx(() => {
+      const state = this.repairState(id);
+      this.assertNotProtected(id);
+      if (state.team.status !== "COMPLETED" || !state.doneAt || state.reused ||
+          JSON.stringify(state) !== snapshot) throw Error("团队状态已变化，请重新核验");
+      // Historical bookkeeping only: don't move the team's activity clock or cursors.
+      const result = this.db.prepare(
+        `UPDATE members SET run_state='stopped' WHERE swarm_id=? AND instance_id=?
+         AND role='coordinator' AND thread_id=? AND active_turn_id IS NULL
+         AND run_state IN ('working','waiting') AND wait_since=? AND last_post_seq=?`
+      ).run(id, COORDINATOR_INSTANCE_ID, state.team.coordinatorThreadId, state.team.headSeq, state.team.headSeq);
+      if (result.changes !== 1) throw Error("协调者状态不符，未修复");
+    });
+  }
+
   public endDisconnected(id:string, snapshot:string):void {
     this.tx(()=>{
       const team=this.requireSwarm(id);

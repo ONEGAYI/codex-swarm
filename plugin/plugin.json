@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "swarm",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "管理 Swarm 团队与看板，跨会话归档和清理工作空间、构建缓存。",
   "license": "Apache-2.0",
   "extensions": {

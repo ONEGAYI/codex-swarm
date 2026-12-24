@@ -11,12 +11,23 @@ import { storageCall } from "../dist/mcp/storage.js";
 const { chromium } = createRequire(import.meta.url)("@playwright/test");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-panel-test-"));
 const store = new SwarmStore(path.join(home, "state-v3.sqlite"));
+const historyTime = Date.now() - 3600000;
 const storage = new StorageLibraries(
   store,
   {
     request: async (method, { threadId }) => {
+      const when = Math.floor(historyTime / 1000) + 60;
+      if (method === "thread/turns/list")
+        return { data: [{ id: "finished-" + threadId, status: "completed", completedAt: when }] };
       assert.equal(method, "thread/read");
-      return { thread: { id: threadId, status: { type: "idle" } } };
+      return {
+        thread: {
+          id: threadId,
+          status: { type: "notLoaded" },
+          updatedAt: when,
+          attachedToThreadId: threadId === "thread-beta" ? "beta-template" : null
+        }
+      };
     }
   },
   home,
@@ -71,7 +82,25 @@ try {
       gitBranch: "swarm/" + id + "/dev-1",
       workspacePath: dir
     });
-    if (id !== "active") {
+    if (id === "beta") {
+      store.setWorkerTemplateThread(id, "beta-template");
+      store.appendMessage({
+        swarmId: id,
+        senderName: "coordinator",
+        senderInstanceId: "coordinator#1",
+        text: "done",
+        kind: "done",
+        nowMs: historyTime
+      });
+      store.updateMemberRuntime(id, "dev#1", { runState: "stopped" }, historyTime);
+      store.updateMemberRuntime(
+        id,
+        "coordinator#1",
+        { runState: "working", waitSince: 1, lastReadSeq: 1 },
+        historyTime + 1000
+      );
+      store.setSwarmStatus(id, "COMPLETED", historyTime + 1000);
+    } else if (id !== "active") {
       store.updateMemberRuntime(id, "coordinator#1", { runState: "stopped" });
       store.setSwarmStatus(id, "COMPLETED");
     }
@@ -110,6 +139,17 @@ try {
   const show = (title) => app.getByText(title, { exact: false }).first().waitFor();
   const all = () => app.getByRole("checkbox", { name: "全选当前结果" }).check();
   await show("编辑器 · 渲染性能");
+  await click("核验历史状态");
+  await show("确认修复");
+  await snap("repair-review");
+  await click("取消");
+  assert.equal(store.getMemberByInstanceId("beta", "coordinator#1").runState, "working");
+  await click("核验历史状态");
+  await click("确认修复");
+  await show("已修复协调者状态");
+  assert.equal(store.getMemberByInstanceId("beta", "coordinator#1").runState, "stopped");
+  assert.equal(store.getSwarm("beta").status, "COMPLETED");
+  assert.ok(fs.existsSync(path.join(home, "clones", "beta", "dev-1", "target", "debug", "output")));
   await snap("inventory");
   await click("查看团队 ›");
   assert.equal(await app.getByLabel("按团队状态筛选").inputValue(), "cache");
@@ -195,7 +235,7 @@ try {
   assert.equal(store.getSwarm("active").status, "ACTIVE");
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: packaged panel · blockers, batch archive/restore, selective Rust cleanup, cancel, agent handoff and explicit delete"
+    "PASS: packaged panel · verify, cancel, repair only, blockers, batch archive/restore, selective Rust cleanup, cancel, agent handoff and explicit delete"
   );
 } finally {
   await browser?.close();

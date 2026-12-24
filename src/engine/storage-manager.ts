@@ -10,6 +10,7 @@ import type { IAppServerClient, MemberRecord, SwarmRecord } from "../shared/cont
 import { getSwarmPaths } from "../shared/constants.js";
 import { disconnectBlock } from "./storage-recovery.js";
 import { ArchiveReview, ThreadNotIdle, DAY, lastActivity, memberBlocks } from "./storage-archive.js";
+import { HistoryRepair, repairCandidate } from "./storage-repair.js";
 import { inspectWorkspace, assertCachePath, type CacheEntry, type CacheKind } from "./storage-cache.js";
 import {
   verifyCache,
@@ -75,6 +76,7 @@ function reason(team: SwarmRecord, members: MemberRecord[]) {
 
 export class StorageManager {
   private readonly archive: ArchiveReview;
+  private readonly repair: HistoryRepair;
   private readonly tickets = new Map<string, Ticket>();
   private readonly recovery = new Map<
     string,
@@ -93,6 +95,27 @@ export class StorageManager {
     } = {}
   ) {
     this.archive = new ArchiveReview(store, deps.owned, (id) => this.readIdle(id));
+    this.repair = new HistoryRepair(
+      store,
+      host,
+      () => deps.other?.(),
+      () => this.writable()
+    );
+  }
+
+  async reviewRepair(owner: string, id: string) {
+    if (this.busy.has(id)) throw Error("团队正在处理，请稍后再试");
+    return this.repair.verify(owner, id);
+  }
+
+  async applyRepair(owner: string, id: string, reviewId: string) {
+    if (this.busy.has(id)) throw Error("团队正在处理，请稍后再试");
+    this.busy.add(id);
+    try {
+      return await this.repair.apply(owner, id, reviewId);
+    } finally {
+      this.busy.delete(id);
+    }
   }
 
   async transition(
@@ -315,6 +338,7 @@ export class StorageManager {
         projectMissing,
         pathProblem,
         ...review,
+        repairCandidate: repairCandidate(team, members),
         reminder: review.archivedAt !== null && Date.now() - review.archivedAt >= 30 * DAY && !locked,
         protectedUntil,
         title: team.title,

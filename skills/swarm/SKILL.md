@@ -27,6 +27,8 @@ Only act on user-authorized targets. Pass exact `targets:[{library,id}]` from th
 
 For build artifacts or dependencies, use `preview_delete` with `scope:"cache"` and optional `cacheKind:"rust"` or `"node"` (omit for both). Never substitute `workspace` or `all` when a cache is missing or blocked. Report `cacheSkips` and note that `cacheBytes` is already included in `workspaceBytes`. Only the user confirms cleanup in the panel.
 
+For a completed team flagged `repairCandidate`, run `verify_repair` with the exact top-level `library` and `id`. Report blockers without bypassing them. Only if the user has authorized repair of this specific team and `repairable` is true, call `repair` with the same identity and the one-use `reviewId` within two minutes. Never infer that a state correction also authorizes deletion.
+
 ## 2. Coordinator Lean Budget & Upfront Contracts
 
 - **Write shared contracts + quality baseline upfront**: before Turn-0 fan-out on greenfield or cross-module work, write shared interfaces, types, constants, cross-module invariants, and acceptance criteria on disk. **For web/UI/interactive visual deliverables**, also include a concrete Visual & Performance Baseline (lighting/contrast hierarchy, surface depth & typography tokens, draw-call/render budgets, layout safe zones for both `1440×900` and `1280×720`, and foreground-to-background staging including the default live/start view).

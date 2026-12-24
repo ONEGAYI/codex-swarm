@@ -74,12 +74,20 @@ export function storageView(root, call, back) {
     try {
       const data = await call(name, args, 120000);
       set("stamp", time(Date.now()) + " 更新");
+      if (args.action === "verify_repair") return repairReview(data);
       if (args.scope === "recover") return recovery(data, args.library);
       if (args.scope) return drawPreview(data);
       if (data.teams) inventory = data;
       else {
         if (data.results) receipt = report(data.results);
-        else if (data.ended) {
+        else if (data.repaired) {
+          receipt = node(
+            "div",
+            "已修复协调者状态 · " + label(data) + "。团队仍为已结束，未删除任何内容。",
+            "result"
+          );
+          if (filter === "blocked" || filter === "repair") filter = "COMPLETED";
+        } else if (data.ended) {
           receipt = node("div", "已结束失联团队，所有数据已保留。", "result");
           filter = "all";
         } else if (data.policy) receipt = node("div", "已更新自动归档策略。", "result");
@@ -252,6 +260,7 @@ export function storageView(root, call, back) {
       COMPLETED: (t) => t.status === "COMPLETED",
       ARCHIVED: (t) => t.status === "ARCHIVED",
       blocked,
+      repair: (t) => t.repairCandidate,
       cache: (t) => t.cacheBytes > 0,
       lost: (t) => t.suspected,
       origin: (t) => t.originState === "archived",
@@ -280,6 +289,7 @@ export function storageView(root, call, back) {
       "按团队状态筛选",
       [
         ...stateOptions,
+        ["repair", "历史状态异常"],
         ["cache", "含构建缓存"],
         ["lost", "疑似失联"],
         ["origin", "原会话已归档"],
@@ -550,6 +560,14 @@ export function storageView(root, call, back) {
         article.append(details);
       } else if (t.locked) article.append(node("p", t.locked, "hint"));
       const actions = node("div", "", "choices");
+      if (t.repairCandidate)
+        actions.append(
+          button(
+            "核验历史状态",
+            () => request("swarm_manage", { action: "verify_repair", ...target(t) }),
+            "action primary"
+          )
+        );
       if (t.canArchive) actions.append(button("归档", () => reviewArchive([t])));
       if (t.status === "ARCHIVED")
         actions.append(
@@ -643,6 +661,66 @@ export function storageView(root, call, back) {
       )
     );
     window.scrollTo(0, 0);
+  }
+
+  function repairReview(plan) {
+    storage.replaceChildren(
+      node("h2", "历史状态核验 · " + plan.title),
+      node("code", label(plan) + "\n原会话：" + (plan.originId || "未登记")),
+      node(
+        "p",
+        "团队状态：" +
+          (plan.status === "COMPLETED" ? "已结束" : plan.status) +
+          " · 末条消息 #" +
+          plan.headSeq +
+          " · 等待游标 " +
+          (plan.waitSince ?? "未知"),
+        "hint"
+      )
+    );
+    if (plan.repairable) {
+      storage.append(
+        node("div", "核验通过 · 协调者已发送结束消息，成员没有活动回合，最近 5 分钟无活动。", "result")
+      );
+    }
+    const statuses = { completed: "已完成", interrupted: "已中断", failed: "已失败" };
+    for (const session of plan.sessions) {
+      const item = node("article", "");
+      item.append(
+        row(node("b", session.member), node("span", statuses[session.status], "flag")),
+        node("small", "最后回合结束于 " + new Date(session.completedAt).toLocaleString("zh-CN")),
+        node("code", session.threadId)
+      );
+      storage.append(item);
+    }
+    if (!plan.repairable) {
+      storage.append(node("h2", "无法安全修复"));
+      for (const b of plan.blockers) storage.append(node("p", describe(b), "blocked"));
+      storage.append(button("返回存储管理", () => request()));
+      return;
+    }
+    storage.append(
+      node(
+        "p",
+        "只将 coordinator#1 从 " +
+          plan.from +
+          " 修正为 stopped。保留已结束状态、消息、会话、工作空间和缓存。",
+        "blocked"
+      ),
+      node(
+        "p",
+        "确认前会再次核验。有效至 " + new Date(plan.expires).toLocaleTimeString("zh-CN") + "。",
+        "hint"
+      ),
+      row(
+        button("取消", drawStorage),
+        button(
+          "确认修复",
+          () => request("swarm_manage", { action: "repair", ...target(plan), reviewId: plan.reviewId }),
+          "action primary"
+        )
+      )
+    );
   }
 
   function recovery(plan, library) {

@@ -4,6 +4,15 @@ All notable changes to `codex-swarm` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### 新功能
+
+**核验并修复已结束团队的历史状态**（侧栏与主控工具，#7）
+
+- 在「历史状态异常」中核对结束消息、等待游标和各线程最近回合，查看阻塞原因。
+- 使用 `swarm_manage` 的 `verify_repair` 和 `repair` 两步操作。修复前重新核验，只有证据一致时才校正协调者的运行标记。不会归档团队或删除缓存。
+
 ## [0.7.1] - 2026-12-24
 
 修正已结束团队的等待状态。缓存清理预览分别显示纳入清单的大小和因保护或状态冲突而跳过的目录。
@@ -70,6 +79,7 @@ Initial public open-source release of `codex-swarm`.
 - **Open-Source Repository Infrastructure**: Apache-2.0 `LICENSE`, English & Simplified Chinese READMEs, architecture guide, GitHub Actions CI/Release workflows, issue/PR templates, Dependabot, `CONTRIBUTING.md`, and `SECURITY.md`.
 
 <!-- 变更链接 -->
+[Unreleased]: https://github.com/ONEGAYI/codex-swarm/compare/v0.7.1...main
 [0.7.1]: https://github.com/ONEGAYI/codex-swarm/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/ONEGAYI/codex-swarm/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ONEGAYI/codex-swarm/commits/v0.6.0
