@@ -283,6 +283,7 @@ export async function startSwarmMcpServer(
     try {
       switch (method) {
         case "server/discover": {
+          storage.start();
           const meta = params._meta as Record<string, unknown> | undefined;
           const client = meta?.["io.modelcontextprotocol/clientCapabilities"] as {extensions?: Record<string, unknown>} | undefined;
           if (client?.extensions?.[LEASE]) sessions.negotiate();
@@ -314,6 +315,7 @@ export async function startSwarmMcpServer(
           }
           break;
         case "initialize":
+          storage.start();
           send({
             id,
             result: {
@@ -345,7 +347,7 @@ export async function startSwarmMcpServer(
           }
           if (storageTools.some((tool) => tool.name === params.name)) {
             const owner = JSON.stringify([caller.bridgeSessionId, caller.codexThreadId]);
-            const result = await storageCall(storage, owner, params.name, params.arguments ?? {});
+            const result = await storageCall(storage, owner, params.name, params.arguments ?? {}, caller.codexThreadId);
             send({ id, result });
             break;
           }
@@ -400,6 +402,7 @@ export async function startSwarmMcpServer(
       calls.clear();
       reader.close();
       board.close();
+      const archiveStopped = storage.stop();
       monitor.stop();
       webServer?.close();
       if (httpServer) {
@@ -416,6 +419,7 @@ export async function startSwarmMcpServer(
       try { store.checkpoint(); } catch {}
       await lifecycle.shutdown().catch(() => undefined);
       await appServer.close().catch(() => undefined);
+      await archiveStopped;
       storage.close();
       try { store.close(); } catch {}
     })();

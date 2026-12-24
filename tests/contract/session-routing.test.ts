@@ -46,6 +46,38 @@ it("does not borrow another private bridge's team when both thread IDs are absen
   }
 });
 
+it("denies worker-thread management even over the coordinator transport", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-boundary-"));
+  const { server, tool, rpc, close } = await harness(dir);
+  try {
+    const id = JSON.parse(
+      (await tool({ action: "title", title: "Alpha", model: "offline" })).result.content[0].text
+    ).swarm_id;
+    server.store.addMember({
+      swarmId: id,
+      logicalName: "dev",
+      threadId: "worker",
+      parentInstanceId: "coordinator#1",
+      model: "mock",
+      sandboxMode: "read-only",
+      workspaceMode: "inherit",
+      workspacePath: dir
+    });
+    for (const name of ["swarm_manage", "swarm_storage"]) {
+      const res = await rpc("tools/call", {
+        name,
+        arguments: name === "swarm_manage" ? { action: "list" } : {},
+        _meta: { threadId: "worker" }
+      });
+      expect(res.result.isError).toBe(true);
+      expect(JSON.stringify(res.result)).not.toContain("Alpha");
+    }
+  } finally {
+    await close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("isolates leases, rejects stale identities and serves the native thread panel", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-leases-"));
   const { rpc, tool, close } = await harness(dir);
@@ -89,6 +121,16 @@ it("isolates leases, rejects stale identities and serves the native thread panel
     expect((await storage("swarm_storage", { id: scan.teams[0].id, scope: "all" })).isError).toBe(true);
     expect((await storage("swarm_cleanup", { id: scan.teams[0].id, force: true })).isError).toBe(true);
     expect(result.contents[0].text).toContain("存储管理");
+    for (const label of ["自动归档", "需要处理", "全选当前结果", "批量删除", "恢复到已结束"])
+      expect(result.contents[0].text).toContain(label);
+    const manage = (await rpc("tools/list", {})).result.tools.find(
+      (t: { name: string }) => t.name === "swarm_manage"
+    );
+    expect(manage._meta.ui.visibility).toContain("model");
+    const listing = await storage("swarm_manage", { action: "list", search: "Alpha" });
+    expect(listing.structuredContent.teams).toHaveLength(1);
+    expect(JSON.parse(listing.content[0].text).teams[0].originId).toBe("A");
+    expect((await storage("swarm_manage", { action: "delete", force: true })).isError).toBe(true);
     await rpc("codex/connection/release", { leaseId: "a" });
     expect((await tool({ action: "status" }, a)).error).toBeTruthy();
     expect((await tool({ action: "status" }, b)).error).toBeUndefined();

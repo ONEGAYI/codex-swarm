@@ -191,6 +191,15 @@ $swarm Write shared contracts and types first, then add core, api, and ui in one
 | `post_message` | Coordinator & Workers | Post to `main` or `#channel` with `kind` (`contract`, `decision`, `discovery`, `question`, `review`, `blocker`, `done`), `delivery` (`queue` default; `steer`/`interrupt` coordinator/parent-only), and structured `artifacts` |
 | `read_board` | Coordinator & Workers | Incremental history (`since`), exact untruncated reads (`seqs`), `channel` / `kind` filters, `16 KB` pagination budget, and member cursors (`status: true`) |
 | `swarm_wait` | Coordinator only | Event-driven wait from `since` (`wait_until: "mention" \| "all_idle"`) with 30s progress heartbeats and urgent interrupts |
+| `swarm_manage` | Coordinator only | Cross-chat inventory, blockers, archive, restore, protection, policy and deletion previews |
+
+### Team archive and storage
+
+Ask “Which teams have been idle for a week but cannot be archived? Show the affected conversations, reasons and next steps.” The current library defaults to seven idle days; the plugin's legacy library is opt-in. On startup and hourly, Swarm archives completed or verified disconnected teams without deleting data or changing the original Codex chat. Restore returns a team to completed, not running.
+
+Use **Swarm → 存储管理** for filters and bulk operations. A coordinator can prepare a deletion manifest, but the user must confirm in the panel. Discarding independent workspaces requires a separate acknowledgement. See the [storage guide (Chinese)](docs/shared-host.zh-CN.md#团队归档与清理).
+
+To keep the checkout, select **清理缓存** instead: preview Cargo debug/release artifacts, local Node dependencies, or both. Only verified Git-ignored cache directories in isolated workspaces are eligible. Cache sizes are included in workspace totals. Archiving never clears caches.
 
 ---
 

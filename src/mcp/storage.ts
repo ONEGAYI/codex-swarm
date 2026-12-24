@@ -1,11 +1,13 @@
 import { z } from "zod";
 import type { StorageLibraries } from "../engine/storage-libraries.js";
 import { resource } from "./panel.js";
+import { manage, manageTool, targets, cacheKind } from "./manage.js";
+import { scopes } from "../engine/storage-manager.js";
 
 const library = z.enum(["current", "legacy"]).default("current");
 const field = { type: "string", enum: ["current", "legacy"] };
 const preview = z
-  .object({ library, id: z.string().min(1), scope: z.enum(["workspace", "history", "all", "recover"]) })
+  .object({ library, id: z.string().min(1), scope: z.enum([...scopes, "recover"]), cacheKind })
   .strict();
 const protect = z
   .object({
@@ -17,6 +19,7 @@ const protect = z
 const confirm = z.object({ library, token: z.string().uuid() }).strict();
 const appOnly = { ui: { visibility: ["app"], resourceUri: resource.uri } };
 export const storageTools = [
+  manageTool,
   {
     name: "swarm_storage",
     description: "查看团队存储或预览清理范围。",
@@ -25,7 +28,10 @@ export const storageTools = [
       properties: {
         library: field,
         id: { type: "string" },
-        scope: { type: "string", enum: ["workspace", "history", "all", "recover"] }
+        scope: { type: "string", enum: [...scopes, "recover"] },
+        cacheKind: manageTool.inputSchema.properties.cacheKind,
+        targets: manageTool.inputSchema.properties.targets,
+        cancelBatch: { type: "boolean" }
       },
       additionalProperties: false
     },
@@ -49,30 +55,78 @@ export const storageTools = [
     description: "执行侧栏已确认的结束失联团队或清理操作。",
     inputSchema: {
       type: "object",
-      properties: { library: field, token: { type: "string" } },
-      required: ["token"],
+      properties: {
+        library: field,
+        token: { type: "string" },
+        batchToken: { type: "string" },
+        discardWorkspaces: { type: "boolean" }
+      },
       additionalProperties: false
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     _meta: appOnly
   }
 ];
-export async function storageCall(storage: StorageLibraries, owner: string, name: string, args: unknown) {
+export async function storageCall(
+  storage: StorageLibraries,
+  owner: string,
+  name: string,
+  args: unknown,
+  thread: string | null = null
+) {
   try {
+    storage.checkCaller(thread);
+    if (name === "swarm_manage") {
+      const data = await manage(storage, owner, args);
+      return { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] };
+    }
     const run = async () => {
       if (name === "swarm_protect") {
         const { library, id, days } = protect.parse(args);
-        return storage.get(library).protect(id, days);
+        const result = storage.get(library).protect(id, days);
+        storage.batch.invalidate({ library, id });
+        return result;
       }
       if (name === "swarm_cleanup") {
+        const batch = z
+          .object({ batchToken: z.string().uuid(), discardWorkspaces: z.boolean().default(false) })
+          .strict()
+          .safeParse(args);
+        if (batch.success)
+          return storage.batch.commit(owner, batch.data.batchToken, batch.data.discardWorkspaces);
         const { library, token } = confirm.parse(args);
         return storage.get(library).confirm(owner, token);
       }
-      if (z.object({}).strict().safeParse(args).success) return storage.scan();
-      const { library, id, scope } = preview.parse(args);
+      if (name !== "swarm_storage") throw Error("未知存储操作");
+      if (z.object({}).strict().safeParse(args).success)
+        return { ...(await storage.scan()), pending: storage.batch.pending(owner) };
+      if (
+        z
+          .object({ cancelBatch: z.literal(true) })
+          .strict()
+          .safeParse(args).success
+      ) {
+        storage.batch.cancel(owner);
+        return { cancelled: true };
+      }
+      const batch = z
+        .object({ targets, scope: z.enum(scopes), cacheKind })
+        .strict()
+        .safeParse(args);
+      if (batch.success) {
+        const plan = await storage.batch.preview(
+          owner,
+          batch.data.targets,
+          batch.data.scope,
+          batch.data.cacheKind
+        );
+        return storage.batch.pending(owner) ?? plan;
+      }
+      const { library, id, scope, cacheKind: selected } = preview.parse(args);
+      if (selected && scope !== "cache") throw Error("仅缓存清理可以指定缓存类型");
       const manager = storage.get(library);
       if (scope === "recover") return manager.reviewLost(owner, id);
-      return manager.preview(owner, id, scope);
+      return manager.preview(owner, id, scope, selected);
     };
     return { structuredContent: await run(), content: [{ type: "text", text: "已更新存储视图" }] };
   } catch (error) {

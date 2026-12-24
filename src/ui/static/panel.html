@@ -250,8 +250,126 @@
       gap: 6px;
       margin-top: 9px;
     }
-    .choices .action:last-child {
+    .choices select,
+    .settings select {
+      min-width: 0;
+    }
+    .choices .deleteMenu {
+      color: var(--danger) !important;
+    }
+    .cacheSummary {
+      background: var(--soft);
+      padding: 7px 11px 10px;
+      border-radius: 8px;
+      margin-top: 12px;
+      font-size: 13px;
+    }
+    .cacheSummary small,
+    .cacheJump,
+    .cacheDetails summary,
+    #storage .cacheMenu {
+      color: var(--accent);
+    }
+    .cacheJump {
+      padding-right: 0;
+      font-weight: 550;
+    }
+    .cacheDetails .row {
+      margin-top: 9px;
+    }
+    .cacheDetails .row b {
+      white-space: nowrap;
+    }
+    .toolbar {
+      scroll-margin-top: 56px;
+    }
+    .primary,
+    .primary:hover {
+      color: var(--paper);
+      background: var(--accent);
+      border-color: transparent;
+    }
+    input[type="checkbox"] {
+      margin: 0 6px 0 0;
+      width: 15px;
+      height: 15px;
+      accent-color: var(--accent);
+      flex-shrink: 0;
+      vertical-align: -2px;
+    }
+    article .row:first-child {
+      gap: 4px;
+      align-items: baseline;
+    }
+    article .row:first-child b {
+      min-width: 0;
+    }
+    .batch {
+      position: sticky;
+      top: 54px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--line);
+      padding: 9px 0;
+      font-size: 13px;
+    }
+    label {
+      cursor: pointer;
+    }
+    .settings,
+    .issues {
+      background: var(--sub);
+      padding: 9px 11px;
+      border-radius: 8px;
+    }
+    .settings .row {
+      margin-top: 7px;
+    }
+    .issues summary {
+      color: light-dark(#87510c, #efc37b);
+    }
+    .issues p {
       color: var(--muted);
+    }
+    .tabs {
+      display: flex;
+      border-bottom: 1px solid var(--line);
+      margin-top: 8px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .tab {
+      font-size: 13px;
+      color: var(--muted);
+      padding: 6px 0;
+      border-bottom: 2px solid transparent;
+    }
+    .tab[aria-pressed="true"] {
+      color: var(--accent);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .filters input {
+      background: var(--paper);
+      color: inherit;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 7px;
+      min-width: 0;
+      width: 100%;
+      font: inherit;
+      font-size: 13px;
+      grid-column: 1/-1;
+    }
+    #storage .filters select:last-child {
+      grid-column: 1/-1;
+    }
+    @media (min-width: 420px) {
+      #storage .filters {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      #storage .filters select:last-child {
+        grid-column: auto;
+      }
     }
     details {
       margin-top: 13px;
@@ -304,9 +422,22 @@
       border-top: 1px solid var(--line);
       padding-top: 14px;
     }
-    #back { font-size:13px; color:var(--accent); padding:4px 0; }
-    #stamp { font-size:11px; }
-    @media(max-width:350px){ #stamp {display:none} #refresh{margin-left:auto} }
+    #back {
+      font-size: 13px;
+      color: var(--accent);
+      padding: 4px 0;
+    }
+    #stamp {
+      font-size: 11px;
+    }
+    @media (max-width: 350px) {
+      #stamp {
+        display: none;
+      }
+      #refresh {
+        margin-left: auto;
+      }
+    }
   </style>
   <header>
     <div class="row">
@@ -325,7 +456,7 @@
       </svg>
       <strong>存储管理</strong>
       <time id="stamp"></time>
-      <button id="refresh" aria-label="刷新看板" title="刷新看板">
+      <button id="refresh" aria-label="刷新存储" title="刷新存储">
         <svg
           width="17"
           height="17"

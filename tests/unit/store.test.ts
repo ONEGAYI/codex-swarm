@@ -49,8 +49,11 @@ describe("store/SwarmStore WAL projection", () => {
           .map((row) => row.name)
       ).toEqual([
         "channel_events", "channels", "members", "message_mentions", "messages", "monitor_alerts",
-        "storage_protection", "swarms"
+        "storage_policy", "storage_protection", "swarms"
       ]);
+      expect(store.archiveDays("current")).toBe(7);
+      expect(store.archiveDays("legacy")).toBe(0);
+      expect(store.archiveTime("swarm-1")).toBeNull();
       expect(db.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
     } finally {
       db.close();

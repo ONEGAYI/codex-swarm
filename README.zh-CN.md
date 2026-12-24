@@ -191,6 +191,13 @@ $swarm 先落地共享类型与契约文件，再按 inherit + owned_paths 一�
 | `post_message` | 主控 & Worker | 向 `main` 或 `#channel` 发帖，支持 `kind`（`contract`/`decision`/`discovery`/`question`/`review`/`blocker`/`done`）、`delivery`（默认 `queue`；`steer`/`interrupt` 仅限主控或上级）与结构化 `artifacts` |
 | `read_board` | 主控 & Worker | 增量拉取（`since`）、精确无截断读取（`seqs`）、按频道/类型筛选、`16 KB` 分页预算与成员游标状态（`status: true`） |
 | `swarm_wait` | 仅主控 | 基于 `since` 的事件驱动等待（`wait_until: "mention" \| "all_idle"`），每 30 秒推送进度心跳，遇到紧急阻塞或提问立即唤醒 |
+| `swarm_manage` | 仅主控 | 跨会话查询和诊断、归档、恢复、设置保护期与自动归档策略、准备删除清单 |
+
+### 归档与存储管理
+
+可以直接问「哪些团队空闲超过 7 天却不能归档？列出会话、原因和处理建议」，或说「归档能安全归档的已结束团队」。当前库默认空闲 7 天自动归档，插件发现的旧库默认关闭。归档只改变团队状态，不释放磁盘空间、不归档主聊天。恢复后回到已结束状态。
+
+在 **Swarm → 存储管理** 查看「需要处理」、按项目筛选、批量操作。要保留独立副本，可[只清理 Rust 编译产物或本地 Node 依赖](docs/shared-host.zh-CN.md#只清理构建缓存)。删除须由用户在侧栏确认，删除整个独立目录还须单独确认丢弃成果。详见[自动归档与清理边界](docs/shared-host.zh-CN.md#团队归档与清理)。
 
 ---
 

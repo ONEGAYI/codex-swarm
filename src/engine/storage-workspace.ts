@@ -6,6 +6,8 @@ import { canonicalizePath } from "../shared/paths.js";
 import type { MemberRecord, SwarmRecord } from "../shared/contracts.js";
 import { getSwarmPaths } from "../shared/constants.js";
 
+import { assertCachePath, inspectWorkspace, type CacheEntry } from "./storage-cache.js";
+
 const exec = promisify(execFile);
 async function git(root: string, ...args: string[]) {
   const { stdout } = await exec(
@@ -42,25 +44,45 @@ export function ownedDir(home: string, swarmId: string, m: MemberRecord) {
 }
 
 export async function measure(root: string) {
-  let bytes = 0,
-    files = 0;
-  const pending = [root];
-  while (pending.length) {
-    const dir = pending.pop()!;
-    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const target = path.join(dir, entry.name);
-      if (entry.isDirectory()) pending.push(target);
-      else if (entry.isFile()) {
-        const st = fs.lstatSync(target, { throwIfNoEntry: false });
-        if (st?.isFile()) {
-          files++;
-          bytes += st.size;
-        }
-      }
-    }
-  }
+  const { bytes, files } = await inspectWorkspace(root);
   return { bytes, files };
+}
+
+export async function verifyCache(root: string, cache: CacheEntry) {
+  const relative = assertCachePath(root, cache);
+  let tracked: string, committed: string;
+  try {
+    if (!same(await git(root, "rev-parse", "--show-toplevel"), root)) throw Error("wrong root");
+    tracked = await git(
+      root,
+      "--literal-pathspecs",
+      "ls-files",
+      "-z",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "--",
+      relative
+    );
+    committed = await git(
+      root,
+      "--literal-pathspecs",
+      "ls-tree",
+      "-z",
+      "--name-only",
+      "HEAD",
+      "--",
+      relative
+    );
+  } catch {
+    throw Error("无法核验 Git 仓库，请检查独立工作区的 Git 登记");
+  }
+  if (tracked || committed) throw Error("包含 Git 跟踪或未忽略的文件，请先核对源码");
+  try {
+    await git(root, "check-ignore", "-q", "--", relative + "/");
+  } catch {
+    throw Error("未确认 Git 忽略整个缓存目录，请核对 .gitignore");
+  }
 }
 
 export interface WorkspaceTarget {
@@ -91,7 +113,8 @@ export async function removeWorkspace({ dir, repo, branch, mode }: WorkspaceTarg
       return first?.startsWith("worktree ") && same(first.slice(9), dir);
     });
     if (registration) {
-      if (same(dir, repo) || !fs.lstatSync(path.join(dir, ".git")).isFile()) throw Error("不能移除项目主目录");
+      if (same(dir, repo) || !fs.lstatSync(path.join(dir, ".git")).isFile())
+        throw Error("不能移除项目主目录");
       await git(repo, "worktree", "remove", "--force", dir);
       if (registration.split("\0").includes("branch refs/heads/" + branch)) {
         await git(repo, "branch", "-D", "--", branch);
@@ -101,4 +124,34 @@ export async function removeWorkspace({ dir, repo, branch, mode }: WorkspaceTarg
   }
   // Clones and detached leftovers are confined to the exact registered plugin directory.
   await fs.promises.rm(dir, { recursive: true, force: false });
+}
+
+// Advisory only. A Git check can never prove an entire directory is disposable.
+export async function workspaceRisks({ dir, repo, mode }: WorkspaceTarget) {
+  const warnings: string[] = [];
+  try {
+    if (!fs.existsSync(path.join(dir, ".git")) || !same(await git(dir, "rev-parse", "--show-toplevel"), dir))
+      throw Error("not a repository");
+    const changes = await git(
+      dir,
+      "status",
+      "--porcelain",
+      "--untracked-files=normal",
+      "--ignore-submodules=none"
+    );
+    if (changes) warnings.push("存在未提交或未跟踪的文件");
+    if (mode === "branch" && (await git(dir, "stash", "list", "-1", "--format=%H")))
+      warnings.push("独立克隆含 stash");
+    const head = await git(dir, "rev-parse", "HEAD");
+    if (!repo || !fs.existsSync(path.join(repo, ".git")) || !/^[a-f0-9]{40,64}$/.test(head))
+      throw Error("unverified base");
+    try {
+      await git(repo, "merge-base", "--is-ancestor", head, "HEAD");
+    } catch {
+      warnings.push("无法确认提交已合入原项目当前分支（含压缩合并）");
+    }
+  } catch {
+    warnings.push("无法核实 Git 状态");
+  }
+  return warnings;
 }

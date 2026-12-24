@@ -169,6 +169,15 @@ try {
   }
   assert.ok(resource.contents[0].text.includes("存储管理"));
   const scan = await call(a, "swarm_storage");
+  const management = Object.values(svc.tools).find((t) => t.name === "swarm_manage");
+  assert.ok(management._meta.ui.visibility.includes("model"));
+  const summary = await call(a, "swarm_manage", { action: "list", search: "Beta" });
+  assert.deepEqual(
+    summary.teams.map((t) => t.id),
+    [second.swarm_id]
+  );
+  assert.equal(summary.teams[0].canArchive, false);
+  assert.equal(summary.teams[0].blockers[0].threadId, b);
   assert.equal(scan.teams.length, 2);
   assert.ok(scan.teams.every((t) => t.locked));
   await assert.rejects(call(a, "swarm_storage", { id: first.swarm_id, scope: "all" }), /结束|运行/);
@@ -199,11 +208,22 @@ try {
     assert.equal(archived.originState, "archived");
     assert.equal(archived.originId, c);
     assert.equal(archived.locked, "");
-    const preview = await call(b, "swarm_storage", { id: third.swarm_id, scope: "all" });
-    assert.equal(fs.realpathSync(preview.projectPath), fs.realpathSync(other));
-    await assert.rejects(call(a, "swarm_cleanup", {token: preview.token}), /失效/);
-    const cleaned = await call(b, "swarm_cleanup", {token: preview.token});
-    assert.equal(cleaned.boardRemoved, true);
+    const targets = [{ id: third.swarm_id, library: "current" }];
+    assert.equal(archived.status, "COMPLETED");
+    for (const action of ["archive", "restore", "archive"]) {
+      const outcome = await call(b, "swarm_manage", { action, targets });
+      assert.equal(outcome.results[0].status, "ok");
+      const listing = await call(b, "swarm_manage", { action: "list", search: third.swarm_id });
+      assert.equal(listing.teams[0].status, action === "restore" ? "COMPLETED" : "ARCHIVED");
+    }
+    const preview = await call(b, "swarm_manage", { action: "preview_delete", scope: "all", targets });
+    assert.ok(!preview.batchToken);
+    assert.equal(fs.realpathSync(preview.plans[0].projectPath), fs.realpathSync(other));
+    assert.ok(!(await call(a, "swarm_storage")).pending);
+    const { batchToken } = (await call(b, "swarm_storage")).pending;
+    await assert.rejects(call(a, "swarm_cleanup", { batchToken }), /失效/);
+    const cleaned = await call(b, "swarm_cleanup", { batchToken });
+    assert.equal(cleaned.results[0].boardRemoved, true);
     assert.equal((await status(b)).swarm_id, second.swarm_id);
     assert.equal((await call(b, "swarm_storage")).teams.some(t => t.id === third.swarm_id), false);
     console.log("PASS: B cleaned C after C was archived, A cannot reuse the token, B retains its own team");

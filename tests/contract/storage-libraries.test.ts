@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { expect, it, afterEach } from "vitest";
+import { expect, it, afterEach, vi } from "vitest";
 import { SwarmStore } from "../../src/store/swarm-store.js";
 import { StorageLibraries } from "../../src/engine/storage-libraries.js";
 import { storageCall } from "../../src/mcp/storage.js";
@@ -20,9 +20,11 @@ async function fixture() {
   const oldDb = path.join(root, "state-v3.sqlite");
   const old = new SwarmStore(oldDb),
     current = new SwarmStore(path.join(home, "state-v3.sqlite"));
-  const test = { busy: false };
+  const test = { busy: false, onRead: () => {}, requests: [] as string[] };
   const host = {
     async request(method: string, { threadId }: { threadId: string }) {
+      test.requests.push(method);
+      test.onRead();
       if (method !== "thread/read") throw Error("Unexpected host action");
       return { thread: { id: threadId, status: { type: test.busy ? "active" : "idle" } } };
     }
@@ -92,7 +94,7 @@ async function fixture() {
   }
   const recover = () => call("swarm_storage", { library: "legacy", id, scope: "recover" });
   const confirm = (token: string, library = "legacy") => call("swarm_cleanup", { library, token });
-  return { root, home, id, current, old, oldDb, stop, call, confirm, recover, test };
+  return { root, home, id, lib, current, old, oldDb, stop, call, confirm, recover, test };
 }
 
 it("reads old teams without migrating on scan; recovery never removes resources, same IDs stay separate", async () => {
@@ -102,7 +104,9 @@ it("reads old teams without migrating on scan; recovery never removes resources,
   expect(JSON.stringify(scan)).not.toContain("test-secret");
   await expect(recover()).rejects.toThrow(/在线|连接/);
   await stop();
-  expect((await call("swarm_storage", {})).teams.find((t: any) => t.library === "legacy").suspected).toBe(true);
+  expect((await call("swarm_storage", {})).teams.find((t: any) => t.library === "legacy").suspected).toBe(
+    true
+  );
   const plan = await recover();
   expect(JSON.stringify(plan)).not.toContain("test-secret");
   const check = new DatabaseSync(oldDb, { readOnly: true });
@@ -154,4 +158,252 @@ it("blocks a live owner even when the board is gone and refuses custom database 
   );
   await expect(call("swarm_storage", { library: "../", id, scope: "recover" })).rejects.toThrow();
   expect(current.getSwarm(id)?.status).toBe("ACTIVE");
+});
+
+const day = 86_400_000;
+function finish(db: SwarmStore, id: string, when: number) {
+  for (const m of db.listMembers(id)) db.updateMemberRuntime(id, m.instanceId, { runState: "stopped" }, when);
+  db.setSwarmStatus(id, "COMPLETED", when);
+}
+it("archives only eligible teams, keeps every resource and restores without immediately re-archiving", async () => {
+  const { home, id, lib, current, old, call, test } = await fixture();
+  const now = Date.now();
+  finish(current, id, now - 6 * day);
+  finish(old, id, 1);
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("COMPLETED");
+  finish(current, id, now - 7 * day);
+  current.protectStorage(id, -1);
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("COMPLETED");
+  const targets = [{ library: "current", id }];
+  await call("swarm_manage", { action: "protect", targets, days: 0 });
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("ARCHIVED");
+  expect(old.getSwarm(id)?.status).toBe("COMPLETED");
+  expect(current.listWorkerThreadIdsForCleanup(id)).toEqual(["new-worker"]);
+  expect(fs.readFileSync(path.join(home, "clones", id, "dev-1", "changes"), "utf8")).toBe("dirty");
+  const page = await call("swarm_manage", { action: "list", status: "ARCHIVED", minIdleDays: 7 });
+  expect(page.teams).toHaveLength(1);
+  expect(page.teams[0].archivedAt).toBeGreaterThanOrEqual(now);
+  expect(JSON.stringify(page)).not.toContain("test-secret");
+  await call("swarm_manage", { action: "restore", targets });
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("COMPLETED");
+  expect(test.requests.every((m) => m === "thread/read")).toBe(true);
+});
+
+it("reports member, thread, cause and advice; archive never trusts elapsed time alone", async () => {
+  const { lib, current, id, call, test } = await fixture();
+  current.setCoordinatorThread(id, "origin", "bridge", 2);
+  current.setSwarmBoardEndpoint(id, null, null);
+  current.updateMemberRuntime(id, "dev#1", { activeTurnId: "active-turn" }, 3);
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("ACTIVE");
+  const scan = () => call("swarm_manage", { action: "list", library: "current", blockedOnly: true });
+  const details = (await scan()).teams[0].blockers;
+  expect(details).toContainEqual(
+    expect.objectContaining({
+      member: "dev#1",
+      threadId: "new-worker",
+      reason: expect.stringContaining("active-turn"),
+      suggestion: expect.any(String)
+    })
+  );
+  current.updateMemberRuntime(id, "dev#1", { activeTurnId: null }, 4);
+  test.busy = true;
+  const report = await scan();
+  expect(report.teams[0].blockers.map((b: any) => b.threadId).sort()).toEqual(["new-worker", "origin"]);
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("ACTIVE");
+  test.busy = false;
+  test.onRead = () => current.updateMemberRuntime(id, "dev#1", { activeTurnId: "resumed" });
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("ACTIVE");
+  test.onRead = () => {};
+  current.updateMemberRuntime(id, "dev#1", { activeTurnId: null }, 5);
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("ARCHIVED");
+  expect(current.listMembers(id).every((m) => m.runState === "stopped")).toBe(true);
+  expect(test.requests.every((m) => m === "thread/read")).toBe(true);
+});
+
+it("persists per-library policy; changing it never queues a deletion", async () => {
+  const { lib, current, old, id, call, home, root } = await fixture();
+  finish(current, id, 2);
+  finish(old, id, 2);
+  for (const [library, days] of [
+    ["current", 0],
+    ["legacy", 30]
+  ])
+    await call("swarm_manage", { action: "policy", library, days });
+  await expect(call("swarm_manage", { action: "policy", library: "current", days: -1 })).rejects.toThrow();
+  const next = new StorageLibraries(
+    current,
+    {
+      request: async () => {
+        throw Error("no host");
+      }
+    },
+    home,
+    root,
+    new Set()
+  );
+  try {
+    await next.sweep();
+    expect(current.getSwarm(id)?.status).toBe("COMPLETED");
+    expect(old.getSwarm(id)?.status).toBe("ARCHIVED");
+  } finally {
+    next.close();
+  }
+});
+
+it("keeps deletion behind one expiring panel ticket, rechecks each library and does not stop on a skip", async () => {
+  const { call, current, old, id, root, home } = await fixture();
+  finish(current, id, 2);
+  finish(old, id, 2);
+  const targets = [
+    { library: "current", id },
+    { library: "legacy", id }
+  ];
+  const batch = await call("swarm_manage", { action: "archive", targets });
+  expect(batch.results.map((r: any) => r.status)).toEqual(["ok", "ok"]);
+  const preview = () => call("swarm_manage", { action: "preview_delete", scope: "workspace", targets });
+  const first = await preview();
+  expect(first.plans).toHaveLength(2);
+  expect(JSON.stringify(first)).not.toMatch(/token|secret/i);
+  const other = await call("swarm_storage", {}, "wrong");
+  expect(other.pending).toBeFalsy();
+  const pending = async () => (await call("swarm_storage", {})).pending;
+  const ticket = (await pending()).batchToken;
+  const commit = (batchToken: string, who?: string) =>
+    call("swarm_cleanup", { batchToken, discardWorkspaces: true }, who);
+  await expect(commit(ticket, "wrong")).rejects.toThrow();
+  await expect(call("swarm_cleanup", { batchToken: ticket })).rejects.toThrow();
+  await preview();
+  const token = (await pending()).batchToken;
+  await expect(commit(ticket)).rejects.toThrow();
+  current.protectStorage(id, -1);
+  const receipt = await commit(token);
+  expect(receipt.results.map((r: any) => r.status)).toEqual(["skipped", "ok"]);
+  await expect(commit(token)).rejects.toThrow();
+  expect(fs.existsSync(path.join(home, "clones", id, "dev-1", "changes"))).toBe(true);
+  expect(fs.existsSync(path.join(root, "clones", id, "dev-1"))).toBe(false);
+  expect(old.getSwarm(id)?.status).toBe("ARCHIVED");
+  expect(old.listWorkerThreadIdsForCleanup(id)).toEqual(["old-worker"]);
+});
+
+it("runs at startup and hourly, stops with the service and never deletes archived teams", async () => {
+  const { id, lib, current, call } = await fixture();
+  finish(current, id, 1);
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  try {
+    lib.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(current.getSwarm(id)?.status).toBe("ARCHIVED");
+    const targets = [{ id, library: "current" }];
+    await call("swarm_manage", { action: "restore", targets });
+    await vi.advanceTimersByTimeAsync(7 * day + 3600000);
+    expect(current.getSwarm(id)?.status).toBe("ARCHIVED");
+    await vi.advanceTimersByTimeAsync(31 * day);
+    expect((await call("swarm_manage", { action: "list", library: "current" })).teams[0].reminder).toBe(true);
+    expect(current.listWorkerThreadIdsForCleanup(id)).toEqual(["new-worker"]);
+    await lib.stop();
+    await call("swarm_manage", { action: "restore", targets });
+    await vi.advanceTimersByTimeAsync(8 * day);
+    expect(current.getSwarm(id)?.status).toBe("COMPLETED");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("re-reads the activity clock for every candidate after a slow host check", async () => {
+  const { id, lib, current, root, test } = await fixture();
+  current.setCoordinatorThread(id, "origin", "bridge", 100);
+  current.setSwarmBoardEndpoint(id, null, null);
+  current.createSwarm({ swarmId: "second", cwd: root, repoRoot: root, coordinatorModel: "mock", nowMs: 1 });
+  finish(current, "second", 2);
+  test.onRead = () => current.updateSwarmTitleAndPlan({ swarmId: "second", title: "Just updated" });
+  await lib.sweep();
+  expect(current.getSwarm("second")?.status).toBe("COMPLETED");
+});
+
+it("does not revive a deletion ticket after protection is toggled; stale batches expire", async () => {
+  const { id, current, call } = await fixture();
+  finish(current, id, 1);
+  const targets = [{ id, library: "current" }];
+  const preview = async () => (await call("swarm_storage", { scope: "workspace", targets })).batchToken;
+  const commit = (batchToken: string) => call("swarm_cleanup", { batchToken, discardWorkspaces: true });
+  const token = await preview();
+  for (const days of [7, 0]) await call("swarm_manage", { action: "protect", targets, days });
+  await expect(commit(token)).rejects.toThrow(/失效/);
+  const next = await preview();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120001);
+  try {
+    await expect(commit(next)).rejects.toThrow(/失效/);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("can archive without deleting or even reading a dirty workspace; reports partial batches", async () => {
+  const { id, call, current, old, home } = await fixture();
+  finish(current, id, 1);
+  const targets = [
+    { id, library: "current" },
+    { id, library: "legacy" }
+  ];
+  const result = await call("swarm_manage", { action: "archive", targets });
+  expect(result.results[0].status).toBe("ok");
+  expect(result.results[1]).toMatchObject({
+    status: "skipped",
+    blockers: expect.arrayContaining([
+      expect.objectContaining({
+        reason: expect.stringContaining("原会话 ID"),
+        suggestion: expect.any(String)
+      })
+    ])
+  });
+  expect(old.getSwarm(id)?.status).toBe("ACTIVE");
+  expect(fs.readFileSync(path.join(home, "clones", id, "dev-1", "changes"), "utf8")).toBe("dirty");
+  await expect(
+    call("swarm_manage", { action: "archive", targets: [targets[0], targets[0]] })
+  ).rejects.toThrow();
+});
+
+it("never automatically closes a team with a missing or unreadable worker; points at the affected session", async () => {
+  const { current, id, lib, call, test } = await fixture();
+  current.setSwarmBoardEndpoint(id, null, null);
+  current.setCoordinatorThread(id, "origin", "bridge", 2);
+  const detail = async () =>
+    (await call("swarm_manage", { action: "list", library: "current" })).teams[0].blockers.find(
+      (b: { member: string }) => b.member === "dev#1"
+    );
+  test.onRead = () => {
+    throw Error("secret error payload");
+  };
+  await lib.sweep();
+  expect(await detail()).toMatchObject({
+    threadId: "new-worker",
+    member: "dev#1",
+    reason: "无法读取会话状态",
+    suggestion: expect.any(String)
+  });
+  test.onRead = () => {};
+  current.updateMemberRuntime(id, "dev#1", { threadId: null }, 3);
+  await lib.sweep();
+  expect(await detail()).toMatchObject({ threadId: null, member: "dev#1", reason: "成员缺少会话 ID" });
+  expect(current.getSwarm(id)?.status).toBe("ACTIVE");
+});
+
+it("blocks automation when two members claim the same conversation", async () => {
+  const { current, id, lib, call } = await fixture();
+  current.setSwarmBoardEndpoint(id, null, null);
+  current.setCoordinatorThread(id, "new-worker", "bridge", 2);
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("ACTIVE");
+  const [t] = (await call("swarm_manage", { action: "list", library: "current" })).teams;
+  expect(t.blockers).toContainEqual(
+    expect.objectContaining({ threadId: "new-worker", reason: expect.stringContaining("重复") })
+  );
 });

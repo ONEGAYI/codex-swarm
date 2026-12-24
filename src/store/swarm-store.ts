@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import {
+  ARCHIVE_DAYS,
   BRIEF_SUMMARY_MAX_CHARS,
   COORDINATOR_INSTANCE_ID,
   COORDINATOR_LOGICAL_NAME,
@@ -78,6 +79,11 @@ CREATE TABLE IF NOT EXISTS swarms (
 CREATE TABLE IF NOT EXISTS storage_protection (
   swarm_id TEXT PRIMARY KEY REFERENCES swarms(swarm_id) ON DELETE CASCADE,
   until_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS storage_policy (
+  library TEXT PRIMARY KEY,
+  idle_days INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS members (
@@ -594,6 +600,68 @@ export class SwarmStore {
     return Number(row?.until_ms ?? 0);
   }
 
+  public isStorageChild(threadId: string): boolean {
+    return (
+      !!this.db.prepare("SELECT 1 FROM members WHERE role='worker' AND thread_id=? LIMIT 1").get(threadId) ||
+      (this.db
+        .prepare("PRAGMA table_info(swarms)")
+        .all()
+        .some((c) => c.name === "worker_template_thread_id") &&
+        !!this.db.prepare("SELECT 1 FROM swarms WHERE worker_template_thread_id=? LIMIT 1").get(threadId))
+    );
+  }
+
+  public archiveDays(library: "current" | "legacy"): number {
+    const row = this.db.prepare("SELECT idle_days FROM storage_policy WHERE library=?").get(library);
+    return row ? Number(row.idle_days) : library === "current" ? 7 : 0;
+  }
+
+  public setArchiveDays(library: "current" | "legacy", days: number) {
+    if (!ARCHIVE_DAYS.includes(days)) throw Error("无效的自动归档期限");
+    this.db
+      .prepare("INSERT OR REPLACE INTO storage_policy(library,idle_days) VALUES (?,?)")
+      .run(library, days);
+  }
+
+  // Storage transitions must not reorder a chat's teams or masquerade as board activity.
+  public archiveTime(id: string) {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storage_archive'").get())
+      return null;
+    const row = this.db.prepare("SELECT changed_at_ms FROM storage_archive WHERE swarm_id=?").get(id);
+    return row ? Number(row.changed_at_ms) : null;
+  }
+
+  public changeArchive(id: string, snapshot: string, restore: boolean) {
+    this.tx(() => {
+      const team = this.requireSwarm(id);
+      const members = this.listMembers(id);
+      if (
+        JSON.stringify([team, members, this.archiveTime(id)]) !== snapshot ||
+        restore !== (team.status === "ARCHIVED")
+      )
+        throw Error("团队状态已变化，请重新核验");
+      if (!restore) this.assertNotProtected(id);
+      if (team.status === "ACTIVE") {
+        // Only the verified disconnect path may close a team. No interrupts or filesystem calls.
+        this.db
+          .prepare(
+            "UPDATE members SET run_state='stopped',idle_since_ms=NULL WHERE swarm_id=? AND phase!='KILLED'"
+          )
+          .run(id);
+        this.db.prepare("UPDATE swarms SET board_url=NULL,ui_token=NULL WHERE swarm_id=?").run(id);
+      }
+      this.db
+        .prepare("UPDATE swarms SET status=? WHERE swarm_id=?")
+        .run(restore ? "COMPLETED" : "ARCHIVED", id);
+      this.db.exec(
+        "CREATE TABLE IF NOT EXISTS storage_archive (swarm_id TEXT PRIMARY KEY REFERENCES swarms(swarm_id) ON DELETE CASCADE, changed_at_ms INTEGER NOT NULL)"
+      );
+      this.db
+        .prepare("INSERT OR REPLACE INTO storage_archive(swarm_id,changed_at_ms) VALUES (?,?)")
+        .run(id, Date.now());
+    });
+  }
+
   public protectStorage(swarmId: string, until: number): void {
     this.requireSwarm(swarmId);
     this.db.exec("CREATE TABLE IF NOT EXISTS storage_protection (swarm_id TEXT PRIMARY KEY REFERENCES swarms(swarm_id) ON DELETE CASCADE, until_ms INTEGER NOT NULL)");
@@ -629,8 +697,22 @@ export class SwarmStore {
   public deleteSwarm(swarmId: string): void {
     this.tx(() => {
       this.assertNotProtected(swarmId);
-      for (const table of ["storage_protection", "monitor_alerts", "message_mentions", "messages", "channel_events", "channels", "members", "swarms"]) {
-        if (table==="storage_protection" && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storage_protection'").get()) continue;
+      for (const table of [
+        "storage_archive",
+        "storage_protection",
+        "monitor_alerts",
+        "message_mentions",
+        "messages",
+        "channel_events",
+        "channels",
+        "members",
+        "swarms"
+      ]) {
+        if (
+          table.startsWith("storage_") &&
+          !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
+        )
+          continue;
         this.db.prepare(`DELETE FROM ${table} WHERE swarm_id=?`).run(swarmId);
       }
     });

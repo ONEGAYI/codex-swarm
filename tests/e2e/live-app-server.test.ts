@@ -205,6 +205,7 @@ describe("Tier 3 Live codex.exe app-server E2E (Task 13, 0 LLM tokens)", () => {
         "swarm_board_action",
         "swarm_cleanup",
         "swarm_dashboard",
+        "swarm_manage",
         "swarm_protect",
         "swarm_storage",
         "swarm_wait"

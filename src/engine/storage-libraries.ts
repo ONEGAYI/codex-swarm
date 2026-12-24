@@ -3,11 +3,18 @@ import path from "node:path";
 import type { IAppServerClient } from "../shared/contracts.js";
 import { SwarmStore } from "../store/swarm-store.js";
 import { StorageManager } from "./storage-manager.js";
+import { ARCHIVE_DAYS } from "../shared/constants.js";
+import { StorageBatch, message } from "./storage-batch.js";
 
 export type Library = "current" | "legacy";
 
 // Only the plugin's fixed parent is a legacy store. Never accept filesystem paths from the panel.
 export class StorageLibraries {
+  readonly batch = new StorageBatch((library) => this.get(library));
+  private timer?: NodeJS.Timeout;
+  private running?: Promise<void>;
+  private stopped = false;
+  private warnings: string[] = [];
   private readonly current: StorageManager;
   private legacy?: StorageManager;
   private reader?: SwarmStore;
@@ -52,6 +59,59 @@ export class StorageLibraries {
     if (library !== "legacy" || !this.legacy) throw Error("旧版存储库不可用");
     return this.legacy;
   }
+  checkCaller(thread: string | null) {
+    if (!thread) return;
+    this.openLegacy();
+    if (this.store.isStorageChild(thread) || this.reader?.isStorageChild(thread))
+      throw Error("Worker 或模板线程不能管理团队存储");
+  }
+
+  policy() {
+    return { current: this.store.archiveDays("current"), legacy: this.store.archiveDays("legacy") };
+  }
+
+  setPolicy(library: Library, days: number) {
+    this.store.setArchiveDays(library, days);
+    return this.policy();
+  }
+
+  // Called on MCP startup, never by the standalone CLI cleanup path.
+  start() {
+    if (this.timer || this.stopped) return;
+    this.timer = setInterval(() => void this.sweep(), 60 * 60 * 1000);
+    this.timer.unref();
+    void this.sweep();
+  }
+
+  sweep() {
+    return (this.running ??= this.runSweep().finally(() => {
+      this.running = undefined;
+    }));
+  }
+
+  private async runSweep() {
+    const warnings: string[] = [];
+    for (const lib of ["current", "legacy"] as const) {
+      if (this.stopped) break;
+      try {
+        const days = this.store.archiveDays(lib);
+        if (!days || !ARCHIVE_DAYS.includes(days)) continue;
+        const manager = this.get(lib);
+        const failed = await manager.sweep(days, () => !this.stopped && this.store.archiveDays(lib) === days);
+        warnings.push(...failed.map((problem) => lib + " · " + problem));
+      } catch (e) {
+        warnings.push(lib + " · 自动归档暂停：" + message(e));
+      }
+    }
+    this.warnings = warnings;
+  }
+
+  stop() {
+    this.stopped = true;
+    clearInterval(this.timer);
+    return this.running;
+  }
+
   async scan() {
     const now = await this.current.scan();
     const teams = now.teams.map((t) => ({ ...t, library: "current" }));
@@ -69,9 +129,17 @@ export class StorageLibraries {
     } catch {
       warning = "旧版存储库不可读，本次仅显示新版数据。";
     }
-    return { teams, orphans, warning, sizes, boardBytes: sizes.current + sizes.legacy };
+    return {
+      teams,
+      orphans,
+      warning: [warning, ...this.warnings].filter(Boolean).join("；"),
+      policy: this.policy(),
+      sizes,
+      boardBytes: sizes.current + sizes.legacy
+    };
   }
   close() {
+    void this.stop();
     this.reader?.close();
     this.writer?.close();
   }

@@ -1,5 +1,6 @@
 // Offline, disposable Codex profile. Never accept real thread IDs or workspaces as input.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -59,6 +60,16 @@ try {
   store.setWorkerTemplateThread(swarmId, template);
   const dir = path.join(root, "clones", swarmId, "dev-1");
   fs.mkdirSync(dir, { recursive: true });
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { windowsHide: true });
+  git("init", "-q");
+  fs.writeFileSync(path.join(dir, ".gitignore"), "/target/");
+  fs.writeFileSync(path.join(dir, "Cargo.toml"), "[workspace]");
+  git("add", ".");
+  git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+  const cache = path.join(dir, "target", "release");
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(path.join(cache, ".cargo-lock"), "");
+  fs.writeFileSync(path.join(cache, "result"), "generated");
   const output = path.join(dir, "unmerged.txt");
   fs.writeFileSync(output, "preserve this unsubmitted result");
   store.addMember({
@@ -84,6 +95,30 @@ try {
   const storage = libraries.get("legacy");
   assert.equal(scan.teams[0].originState, "archived");
   assert.equal(scan.teams[0].projectMissing, true);
+  assert.equal((await storage.transition(swarmId, "archive")).status, "ok");
+  assert.equal(store.getSwarm(swarmId).status, "ARCHIVED");
+  assert.ok(fs.existsSync(cache));
+  const preview = await libraries.batch.preview(
+    second,
+    [{ library: "legacy", id: swarmId }],
+    "cache",
+    "rust"
+  );
+  assert.equal(preview.plans[0]?.bytes, 9);
+  const cleanup = await libraries.batch.commit(second, libraries.batch.pending(second).batchToken, false);
+  assert.equal(cleanup.results[0].status, "ok");
+  assert.ok(!fs.existsSync(cache));
+  assert.equal(store.getSwarm(swarmId).status, "ARCHIVED");
+  for (const threadId of [main, worker, template]) {
+    const { thread } = await rpc("thread/read", { threadId, includeTurns: false });
+    assert.ok(fs.existsSync(thread.path));
+  }
+  assert.equal(fs.readFileSync(output, "utf8"), "preserve this unsubmitted result");
+  console.log(
+    "PASS: cache-only cleanup retained the independent clone, unsubmitted result, archived team and real Codex threads"
+  );
+  assert.equal((await storage.transition(swarmId, "restore")).status, "ok");
+  assert.equal(store.getSwarm(swarmId).status, "COMPLETED");
   const plan = await storage.preview(second, swarmId, "history");
   assert.deepEqual(
     plan.threads.map((t) => t.id),

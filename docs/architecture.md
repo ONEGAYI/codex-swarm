@@ -81,6 +81,9 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 - `channels` & `channel_events`: `main` (immutable) plus topic channels and membership events.
 - `messages` & `message_recipients`: Sequenced `#seq` posts with `kind`, `delivery_mode`, `artifacts_json`, `full_brief_text`, and normalized recipient rows (`message_recipients(swarm_id, target_instance_id, msg_seq)`) for O(matching messages) unread queries.
 - `monitor_alerts`: Active/resolved stall, compaction, and dependency-cycle tracking keys.
+- `storage_policy` holds per-library idle thresholds in the current database. `storage_protection` and `storage_archive` are local to the owning library. The latter records the last archive/restore time independently of board activity.
+
+MCP startup and hourly sweeps share the panel's archive assessment. The final SQLite transaction checks the team, member and archive-time snapshot and protection before closing a verified disconnected team or archiving a completed one. No automatic path removes workspaces, deletes threads or archives Codex chats. `swarm_manage` prepares deletion manifests; the panel obtains the one-use confirmation token scoped to its connection and thread. Each target is rechecked separately.
 
 ### Hybrid Pull & Byte Budgets
 
