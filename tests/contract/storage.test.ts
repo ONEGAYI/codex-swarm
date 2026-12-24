@@ -5,6 +5,9 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { it, expect, afterEach } from "vitest";
 import { SwarmStore } from "../../src/store/swarm-store.js";
+import { StorageLibraries } from "../../src/engine/storage-libraries.js";
+import { storageCall } from "../../src/mcp/storage.js";
+import { StorageBatch } from "../../src/engine/storage-batch.js";
 import { StorageManager } from "../../src/engine/storage-manager.js";
 import { WorkspaceManager } from "../../src/engine/workspace-manager.js";
 import type { IAppServerClient } from "../../src/shared/contracts.js";
@@ -115,7 +118,7 @@ async function setup(mode: "branch" | "share" | "inherit" = "branch") {
   const service = new StorageManager(store, host as unknown as IAppServerClient, home, home);
   const preview = (scope: "workspace" | "history" | "all") => service.preview("chat", swarmId, scope);
   const apply = async (scope: "workspace" | "history" | "all") =>
-    service.confirm("chat", (await preview(scope)).token);
+    service.confirm("chat", (await preview(scope)).token, true);
   return { home, dir, repo, service, store, swarmId, deleted, host, preview, apply, file };
 }
 
@@ -137,7 +140,11 @@ for (const mode of ["branch", "share"] as const) {
     git(dir, "-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "work");
     const plan = await preview("workspace");
     fs.writeFileSync(path.join(dir, "a"), "after preview");
-    await service.confirm("chat", plan.token);
+    await expect(service.confirm("chat", plan.token, true)).rejects.toThrow(/变/);
+    expect(fs.existsSync(dir)).toBe(true);
+    const updated = await preview("workspace");
+    await expect(service.confirm("chat", updated.token)).rejects.toThrow(/丢弃/);
+    await service.confirm("chat", updated.token, true);
     expect(deleted).toEqual([]);
     expect(fs.existsSync(dir)).toBe(false);
     expect(fs.readFileSync(path.join(repo, "a"), "utf8")).toBe("original");
@@ -213,15 +220,20 @@ it("can release a branch clone after its result was merged upstream", async () =
 it("rechecks that no other team uses the directory or its descendants", async () => {
   const { dir, service, store, preview } = await setup();
   const { token } = await preview("workspace");
-  store.createSwarm({ swarmId: "live", cwd: path.join(dir, "child"), repoRoot: dir, coordinatorModel: "mock" });
-  await expect(service.confirm("chat", token)).rejects.toThrow(/其他团队/);
+  store.createSwarm({
+    swarmId: "live",
+    cwd: path.join(dir, "child"),
+    repoRoot: dir,
+    coordinatorModel: "mock"
+  });
+  await expect(service.confirm("chat", token, true)).rejects.toThrow(/其他团队/);
   expect(fs.existsSync(dir)).toBe(true);
 });
 it("does not allow a workspace to disappear from full cleanup after being replaced", async () => {
   const { dir, preview, service } = await setup();
   const { token } = await preview("all");
   fs.renameSync(dir, dir + ".moved");
-  await expect(service.confirm("chat", token)).rejects.toThrow();
+  await expect(service.confirm("chat", token, true)).rejects.toThrow();
 });
 it("allows manual cleanup of a clone containing a stash", async () => {
   const { dir, preview } = await setup();
@@ -329,7 +341,7 @@ it("finds archived and missing origins from a different session, without attachi
     const plan = await service.preview("second", swarmId, "workspace");
     expect(plan).toMatchObject({ projectPath: repo, originId: "main" });
     await expect(service.confirm("third", plan.token)).rejects.toThrow();
-    await service.confirm("second", plan.token);
+    await service.confirm("second", plan.token, true);
     expect(fs.existsSync(dir)).toBe(false);
     db.exec("DELETE FROM threads WHERE id='main'");
     fs.renameSync(repo, repo + ".moved");
@@ -355,7 +367,7 @@ it("does not substitute the current repository if a former project path is missi
   expect(fs.existsSync(dir)).toBe(true);
   expect(deleted).toEqual(["worker", "template"]);
   const workspace = await service.preview("other-chat", swarmId, "workspace");
-  await service.confirm("other-chat", workspace.token);
+  await service.confirm("other-chat", workspace.token, true);
   expect(fs.existsSync(dir)).toBe(false);
   expect(store.getSwarm(swarmId)).toBeTruthy();
 });
@@ -369,4 +381,242 @@ it("does not touch an inaccessible or misdirected workspace when cleaning histor
   expect(deleted).toEqual(["worker", "template"]);
   expect(fs.existsSync(path.join(repo, "a"))).toBe(true);
   await expect(apply("workspace")).rejects.toThrow();
+});
+
+it("warns about unmerged and dirty work before deletion and skips a changed preview", async () => {
+  const { swarmId: id, service, dir, store } = await setup();
+  const batch = new StorageBatch(() => service);
+  const targets = [{ id, library: "current" as const }];
+  fs.writeFileSync(path.join(dir, "result"), "unmerged");
+  git(dir, "add", ".");
+  git(dir, "-c", "user.name=test", "-c", "user.email=t@example.invalid", "commit", "-qm", "work");
+  fs.writeFileSync(path.join(dir, "notes"), "important");
+  const preview = await batch.preview("owner", targets, "workspace");
+  const warnings = preview.plans[0]!.risks[0]!.warnings.join(" ");
+  expect(warnings).toContain("未提交");
+  expect(warnings).toContain("合入");
+  fs.writeFileSync(path.join(dir, "new-file"), "late");
+  const { results } = await batch.commit("owner", batch.pending("owner")!.batchToken, true);
+  expect(results[0]?.status).toBe("skipped");
+  expect(store.getSwarm(id)?.status).toBe("COMPLETED");
+  expect(fs.existsSync(path.join(dir, "new-file"))).toBe(true);
+});
+
+it("reports partial thread deletion, retains the board and allows re-preview", async () => {
+  const { swarmId: id, service, dir, host, store, deleted } = await setup();
+  const batch = new StorageBatch(() => service);
+  const preview = () => batch.preview("operator", [{ library: "current", id }], "history");
+  host.fail = true;
+  await preview();
+  const { results } = await batch.commit("operator", batch.pending("operator")!.batchToken, false);
+  expect(results[0]?.status).toBe("failed");
+  expect(deleted).toEqual(["worker"]);
+  expect(store.getSwarm(id)?.headSeq).toBe(1);
+  expect((await preview()).plans[0]?.threads.map((t) => t.id)).toEqual(["template"]);
+  expect(fs.existsSync(dir)).toBe(true);
+});
+
+function cacheFixture(dir: string) {
+  const write = (name: string, content = "") => {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+    return file;
+  };
+  write(".gitignore", "/target/\nnode_modules/\n");
+  write("Cargo.toml", "[workspace]");
+  write("target/debug/.cargo-lock");
+  const artifact = write("target/debug/deps/code.rlib", "123456");
+  const picture = write("target/preview/keep.png", "keep");
+  const store = write("target/pnpm-store/files/item", "keep");
+  write("ui/package.json", "{}");
+  const dependency = write("ui/node_modules/pkg/package.json", "{}");
+  write("ui/node_modules/pkg/node_modules/transitive/package.json", "{}");
+  const source = write("ui/src/index.ts", "keep");
+  return { write, artifact, picture, store, dependency, source };
+}
+
+for (const mode of ["branch", "share"] as const)
+  it("inventories nested caches once and only clears the selected type in " + mode, async () => {
+    const { dir, store, service, swarmId: id, deleted, home, host } = await setup(mode);
+    const { artifact, picture, dependency, store: pnpm, source } = cacheFixture(dir);
+    const before = git(dir, "rev-parse", "HEAD");
+    const libs = new StorageLibraries(store, host as unknown as IAppServerClient, home, home, new Set());
+    const query = async (name: string, args: object, owner = "operator") => {
+      const result = await storageCall(libs, owner, name, args);
+      if (!("structuredContent" in result)) throw Error(result.content[0]!.text);
+      return result.structuredContent as any;
+    };
+    try {
+      const info = await query("swarm_manage", { action: "list" });
+      expect(info.cacheBytes).toBe(10);
+      expect(info.cacheByKind).toEqual({ rust: 6, node: 4 });
+      expect(info.workspaceBytes).toBe((await service.scan()).teams[0]!.bytes);
+      expect(info.teams[0].caches).toHaveLength(2);
+      const targets = [{ id, library: "current" }];
+      const input = { action: "preview_delete", scope: "cache", cacheKind: "rust", targets };
+      await expect(query("swarm_manage", { ...input, path: dir })).rejects.toThrow();
+      await expect(query("swarm_manage", { ...input, scope: "workspace" })).rejects.toThrow();
+      const plan = await query("swarm_manage", input);
+      expect(plan.batchToken).toBeUndefined();
+      expect(plan.plans[0]).toMatchObject({
+        bytes: 6,
+        workspaces: [],
+        threads: [],
+        caches: [{ instance: "dev#1", kind: "rust" }]
+      });
+      expect(fs.existsSync(artifact)).toBe(true);
+      const { batchToken } = (await query("swarm_storage", {})).pending;
+      await expect(query("swarm_cleanup", { batchToken }, "another")).rejects.toThrow();
+      expect((await query("swarm_cleanup", { batchToken })).results[0]).toMatchObject({
+        status: "ok",
+        removedBytes: 6,
+        caches: 1
+      });
+      await expect(query("swarm_cleanup", { batchToken })).rejects.toThrow();
+      expect(fs.existsSync(artifact)).toBe(false);
+      expect(fs.existsSync(dependency)).toBe(true);
+      const next = await query("swarm_storage", { scope: "cache", cacheKind: "node", targets });
+      expect(next.plans[0].bytes).toBe(4);
+      await query("swarm_cleanup", { batchToken: next.batchToken });
+      expect(fs.existsSync(dependency)).toBe(false);
+      for (const file of [picture, source, pnpm]) expect(fs.readFileSync(file, "utf8")).toBe("keep");
+      expect(git(dir, "rev-parse", "HEAD")).toBe(before);
+      expect(store.getSwarm(id)).toMatchObject({ headSeq: 1, status: "COMPLETED" });
+      expect(store.listWorkerThreadIdsForCleanup(id)).toEqual(["worker"]);
+      expect(deleted).toEqual([]);
+      expect((await query("swarm_manage", { action: "list" })).cacheBytes).toBe(0);
+    } finally {
+      libs.close();
+    }
+  });
+
+it("cache scope refuses links, nested repos, tracked outputs, non-ignored folders and shared roots", async () => {
+  const { dir, service, repo, swarmId: id } = await setup();
+  const { write, artifact, source, dependency } = cacheFixture(dir);
+  const external = path.join(repo, "external");
+  fs.mkdirSync(external);
+  fs.writeFileSync(path.join(external, ".package-lock.json"), "shared");
+  write("package.json", "{}");
+  fs.symlinkSync(external, path.join(dir, "node_modules"), "junction");
+  git(dir, "add", "-f", "target/debug/deps/code.rlib");
+  write("ui/node_modules/pkg/.git/HEAD", "keep");
+  write("untracked/package.json", "{}");
+  write("untracked/node_modules/x/package.json", "{}");
+  write(".gitignore", "/target/\n/ui/node_modules/\n");
+  const batch = new StorageBatch(() => service);
+  const preview = await batch.preview("chat", [{ id, library: "current" }], "cache");
+  expect(preview.plans).toHaveLength(0);
+  expect(preview.skipped[0]?.reason).toMatch(/跟踪|嵌套|忽略/);
+  expect(batch.pending("chat")).toBeUndefined();
+  for (const file of [source, artifact, dependency, path.join(external, ".package-lock.json")])
+    expect(fs.existsSync(file)).toBe(true);
+  const shared = await setup("inherit");
+  cacheFixture(shared.dir);
+  expect((await shared.service.scan()).teams[0]?.cacheBytes).toBe(0);
+  await expect(shared.service.plan(shared.swarmId, "cache")).rejects.toThrow();
+});
+
+it("cache confirmations fail closed after a worker wakes, protection changes or target is replaced", async () => {
+  const { dir, service, host, store, swarmId: id, repo } = await setup();
+  const { artifact, dependency } = cacheFixture(dir);
+  const batch = new StorageBatch(() => service);
+  const preview = async () => {
+    await batch.preview("operator", [{ id, library: "current" }], "cache");
+    const token = batch.pending("operator")!.batchToken;
+    return async () =>
+      expect((await batch.commit("operator", token, false)).results[0]?.status).toBe("skipped");
+  };
+  const wake = await preview();
+  host.busy = true;
+  await wake();
+  host.busy = false;
+  const lock = await preview();
+  store.protectStorage(id, -1);
+  await lock();
+  store.protectStorage(id, 0);
+  const edit = await preview();
+  fs.writeFileSync(artifact, "different output");
+  await edit();
+  const swap = await preview();
+  const cache = path.join(dir, "target", "debug");
+  fs.renameSync(cache, cache + ".old");
+  fs.symlinkSync(repo, cache, "junction");
+  await swap();
+  expect(fs.readFileSync(path.join(repo, "a"), "utf8")).toBe("original");
+  expect(fs.existsSync(dependency)).toBe(true);
+  store.setSwarmStatus(id, "ACTIVE");
+  await expect(service.plan(id, "cache")).rejects.toThrow(/结束/);
+});
+
+it("rechecks staged files after the final host read, not just when building the manifest", async () => {
+  const { dir, service, host, swarmId: id } = await setup();
+  const { artifact } = cacheFixture(dir);
+  const plan = await service.preview("chat", id, "cache", "rust");
+  const original = host.request;
+  let reads = 0;
+  host.request = async (method, params) => {
+    if (++reads === 2) git(dir, "add", "-f", "target/debug/deps/code.rlib");
+    return original(method, params);
+  };
+  await expect(service.confirm("chat", plan.token)).rejects.toThrow(/跟踪|变更/);
+  expect(fs.existsSync(artifact)).toBe(true);
+});
+
+it("keeps linked dependencies and non-Cargo target contents while pruning a local release", async () => {
+  const { dir, repo, service, swarmId: id } = await setup("share");
+  const { write } = cacheFixture(dir);
+  write("target/release/.fingerprint/file", "out");
+  write("package.json", "{}");
+  const external = path.join(repo, "dependencies");
+  fs.mkdirSync(external);
+  fs.writeFileSync(path.join(external, ".package-lock.json"), "external");
+  fs.symlinkSync(external, path.join(dir, "node_modules"), "junction");
+  fs.symlinkSync(external, path.join(dir, "ui", "node_modules", "linked"), "junction");
+  const plan = await service.preview("chat", id, "cache");
+  expect(plan.caches).toHaveLength(3);
+  expect(plan.bytes).toBe(13);
+  await service.confirm("chat", plan.token);
+  expect(fs.readFileSync(path.join(dir, "node_modules", ".package-lock.json"), "utf8")).toBe("external");
+  expect(fs.existsSync(path.join(dir, "target", "release"))).toBe(false);
+  expect(fs.existsSync(path.join(dir, "target", "pnpm-store", "files", "item"))).toBe(true);
+});
+
+it("retains files created during the final workspace host read", async () => {
+  const { service, host, dir, swarmId: id } = await setup("share");
+  const batch = new StorageBatch(() => service);
+  await batch.preview("owner", [{ id, library: "current" }], "workspace");
+  const original = host.request;
+  let reads = 0;
+  host.request = async (method, params) => {
+    if (++reads === 2) fs.writeFileSync(path.join(dir, "last-minute"), "important");
+    return original(method, params);
+  };
+  const receipt = await batch.commit("owner", batch.pending("owner")!.batchToken, true);
+  expect(receipt.results[0]?.status).toBe("skipped");
+  expect(fs.readFileSync(path.join(dir, "last-minute"), "utf8")).toBe("important");
+});
+
+it("keeps a locked completed team's cache candidates out of the actionable manifest", async () => {
+  const { dir, service, swarmId: id, store, deleted } = await setup();
+  const { artifact } = cacheFixture(dir);
+  // Reproduce a historical record in which a wait overwrote the terminal member state.
+  store.setSwarmStatus(id, "ACTIVE");
+  store.updateMemberRuntime(id, "coordinator#1", { runState: "working" });
+  store.setSwarmStatus(id, "COMPLETED");
+  const batch = new StorageBatch(() => service);
+  const result = await batch.preview("operator", [{ library: "current", id }], "cache", "rust");
+  expect(result.plans).toEqual([]);
+  expect(batch.pending("operator")).toBeUndefined();
+  expect(result.skipped[0]).toMatchObject({
+    reason: expect.stringContaining("coordinator#1"),
+    observed: {
+      originId: "main",
+      bytes: 6,
+      caches: [{ kind: "rust", instance: "dev#1" }]
+    }
+  });
+  expect(fs.existsSync(artifact)).toBe(true);
+  expect(deleted).toEqual([]);
+  expect(store.getMemberByInstanceId(id, "coordinator#1")?.runState).toBe("working");
 });

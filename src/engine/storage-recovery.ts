@@ -24,22 +24,21 @@ function closedPort(raw: string): Promise<boolean> {
 }
 
 export async function disconnectBlock(team: SwarmRecord, members: MemberRecord[], local: boolean) {
-  if (team.status !== "ACTIVE") return "该团队已经结束";
-  if (local) return "当前服务仍在管理团队";
+  const running = (reason: string) => ({ reason, suggestion: "从原聊天查看团队，等待任务完成后正常结束。" });
+  const unknown = (reason: string) => ({ reason, suggestion: "核对原服务和本机看板，恢复连接后再检查。" });
+  if (local) return running("当前服务仍在管理团队");
   if (team.ownerPid != null && team.ownerPid !== 0) {
-    if (!Number.isSafeInteger(team.ownerPid) || team.ownerPid < 1) return "无法核对进程";
+    if (!Number.isSafeInteger(team.ownerPid) || team.ownerPid < 1) return unknown("无法核对进程");
     try {
       process.kill(team.ownerPid, 0);
-      return "所属进程仍在运行";
+      return running("所属进程仍在运行（PID " + team.ownerPid + "）");
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ESRCH") return "无法核对进程";
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH") return unknown("无法核对进程");
     }
   }
-  if (members.some((m) => m.activeTurnId || (m.role === "worker" && m.runState === "working")))
-    return "仍有活动回合或工作中的成员";
   if (Date.now() - Math.max(team.updatedAtMs, ...members.map((m) => m.updatedAtMs)) < 300000)
-    return "最近 5 分钟仍有活动";
-  if (!team.boardUrl && team.ownerPid == null) return "没有足够的进程或看板信息";
-  if (team.boardUrl && !(await closedPort(team.boardUrl))) return "看板仍在线或无法确定连接状态";
-  return "";
+    return { reason: "最近 5 分钟仍有活动", suggestion: "等待至少 5 分钟，再刷新核验失联状态。" };
+  if (!team.boardUrl && team.ownerPid == null) return unknown("没有足够的进程或看板信息");
+  if (team.boardUrl && !(await closedPort(team.boardUrl))) return unknown("看板仍在线或无法确定连接状态");
+  return null;
 }

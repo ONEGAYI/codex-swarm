@@ -1,0 +1,245 @@
+// Optional offline browser smoke. Build first and make @playwright/test resolvable via NODE_PATH.
+import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { SwarmStore } from "../dist/store/swarm-store.js";
+import { StorageLibraries } from "../dist/engine/storage-libraries.js";
+import { storageCall } from "../dist/mcp/storage.js";
+const { chromium } = createRequire(import.meta.url)("@playwright/test");
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-panel-test-"));
+const store = new SwarmStore(path.join(home, "state-v3.sqlite"));
+const historyTime = Date.now() - 3600000;
+const storage = new StorageLibraries(
+  store,
+  {
+    request: async (method, { threadId }) => {
+      const when = Math.floor(historyTime / 1000) + 60;
+      if (method === "thread/turns/list")
+        return { data: [{ id: "finished-" + threadId, status: "completed", completedAt: when }] };
+      assert.equal(method, "thread/read");
+      return {
+        thread: {
+          id: threadId,
+          status: { type: "notLoaded" },
+          updatedAt: when,
+          attachedToThreadId: threadId === "thread-beta" ? "beta-template" : null
+        }
+      };
+    }
+  },
+  home,
+  home,
+  new Set()
+);
+const owner = "test";
+let browser;
+try {
+  for (const [id, title] of [
+    ["alpha", "编辑器 · 粘贴预览"],
+    ["beta", "编辑器 · 渲染性能"],
+    ["active", "工作区权限核查"]
+  ]) {
+    const cwd = path.join(home, "editor");
+    fs.mkdirSync(cwd, { recursive: true });
+    const dir = path.join(home, "clones", id, "dev-1");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "result"), "keep");
+    if (id !== "active") {
+      const git = (...args) => execFileSync("git", ["-C", dir, ...args], { windowsHide: true });
+      git("init", "-q");
+      fs.writeFileSync(path.join(dir, ".gitignore"), "/target/\n/node_modules/\n");
+      fs.writeFileSync(path.join(dir, "Cargo.toml"), "[workspace]");
+      fs.writeFileSync(path.join(dir, "package.json"), "{}");
+      git("add", ".");
+      git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+      fs.mkdirSync(path.join(dir, "target", "debug"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "target", "debug", ".cargo-lock"), "");
+      fs.writeFileSync(path.join(dir, "target", "debug", "output"), Buffer.alloc(600000));
+      fs.mkdirSync(path.join(dir, "node_modules", "local"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "node_modules", "local", "package.json"), "{}");
+      fs.writeFileSync(path.join(dir, "node_modules", "local", "index.js"), Buffer.alloc(250000));
+    }
+    store.createSwarm({
+      swarmId: id,
+      coordinatorModel: "offline",
+      coordinatorThreadId: "chat-" + id,
+      title,
+      cwd,
+      repoRoot: cwd
+    });
+    store.addMember({
+      swarmId: id,
+      logicalName: "dev",
+      threadId: "thread-" + id,
+      parentInstanceId: "coordinator#1",
+      runState: id === "active" ? "working" : "stopped",
+      model: "offline",
+      sandboxMode: "workspace-write",
+      workspaceMode: "branch",
+      gitBranch: "swarm/" + id + "/dev-1",
+      workspacePath: dir
+    });
+    if (id === "beta") {
+      store.setWorkerTemplateThread(id, "beta-template");
+      store.appendMessage({
+        swarmId: id,
+        senderName: "coordinator",
+        senderInstanceId: "coordinator#1",
+        text: "done",
+        kind: "done",
+        nowMs: historyTime
+      });
+      store.updateMemberRuntime(id, "dev#1", { runState: "stopped" }, historyTime);
+      store.updateMemberRuntime(
+        id,
+        "coordinator#1",
+        { runState: "working", waitSince: 1, lastReadSeq: 1 },
+        historyTime + 1000
+      );
+      store.setSwarmStatus(id, "COMPLETED", historyTime + 1000);
+    } else if (id !== "active") {
+      store.updateMemberRuntime(id, "coordinator#1", { runState: "stopped" });
+      store.setSwarmStatus(id, "COMPLETED");
+    }
+  }
+  browser = await chromium.launch({ executablePath: process.env.SWARM_TEST_BROWSER, headless: true });
+  const page = await browser.newPage({ viewport: { width: 380, height: 900 } });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.exposeFunction("rpc", async ({ name, arguments: args }) => {
+    if (name === "swarm_board") return { structuredContent: { empty: true } };
+    if (name === "swarm_dashboard") return { structuredContent: { status: "EMPTY" } };
+    return storageCall(storage, owner, name, args);
+  });
+  await page.setContent(
+    "<style>body{margin:0}iframe{border:0;width:100vw;height:100vh}</style><iframe></iframe>"
+  );
+  await page.evaluate(
+    (html) => {
+      window.addEventListener("message", async (e) => {
+        const { id, method, params } = e.data;
+        if (!id) return;
+        const result = method === "tools/call" ? await window.rpc(params) : {};
+        e.source.postMessage({ jsonrpc: "2.0", id, result }, "*");
+      });
+      document.querySelector("iframe").srcdoc = html;
+    },
+    fs.readFileSync(new URL("../dist/ui/static/swarm-app.html", import.meta.url), "utf8")
+  );
+  const app = page.frameLocator("iframe");
+  const snap = async (name) => {
+    if (process.env.SWARM_TEST_SHOTS)
+      await page.screenshot({ path: path.join(process.env.SWARM_TEST_SHOTS, name + ".jpg"), quality: 70 });
+  };
+  const click = (title) => app.getByRole("button", { name: title, exact: true }).click();
+  const show = (title) => app.getByText(title, { exact: false }).first().waitFor();
+  const all = () => app.getByRole("checkbox", { name: "全选当前结果" }).check();
+  await show("编辑器 · 渲染性能");
+  await click("核验历史状态");
+  await show("确认修复");
+  await snap("repair-review");
+  await click("取消");
+  assert.equal(store.getMemberByInstanceId("beta", "coordinator#1").runState, "working");
+  await click("核验历史状态");
+  await click("确认修复");
+  await show("已修复协调者状态");
+  assert.equal(store.getMemberByInstanceId("beta", "coordinator#1").runState, "stopped");
+  assert.equal(store.getSwarm("beta").status, "COMPLETED");
+  assert.ok(fs.existsSync(path.join(home, "clones", "beta", "dev-1", "target", "debug", "output")));
+  await snap("inventory");
+  await click("查看团队 ›");
+  assert.equal(await app.getByLabel("按团队状态筛选").inputValue(), "cache");
+  assert.equal(await app.locator("article").count(), 2);
+  await app.getByLabel("清理缓存", { exact: true }).first().selectOption("node");
+  await show("构建缓存清理预览");
+  await show("node_modules");
+  assert.equal(await app.getByText("Rust 编译产物", { exact: false }).count(), 0);
+  await click("取消");
+  await show("编辑器 · 渲染性能");
+  await click("需要处理 1");
+  await app.locator(".issues").getByText("thread-active", { exact: false }).first().waitFor();
+  await show("等待回合结束");
+  await page.setViewportSize({ width: 320, height: 880 });
+  await snap("blocked");
+  assert.equal(await app.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+  await page.setViewportSize({ width: 380, height: 900 });
+  await click("全部 3");
+  await app.getByRole("searchbox").fill("编辑器");
+  await all();
+  await click("批量归档");
+  await click("确认归档");
+  await show("成功 2");
+  await click("已归档 2");
+  await app.getByRole("searchbox").fill("thread-alpha");
+  assert.equal(await app.locator("article").count(), 1);
+  await app.getByRole("searchbox").fill("编辑器");
+  await all();
+  await click("恢复到已结束");
+  await show("已归档 0");
+  assert.equal(store.getSwarm("alpha").status, "COMPLETED");
+  await click("全部 2");
+  // Simulate a second operator protecting a selected team. It must remain
+  // visible in the preview, but outside the ticket's actionable targets.
+  store.protectStorage("beta", -1);
+  await all();
+  await app.getByLabel("批量清理缓存").selectOption("rust");
+  await show("已跳过 · 编辑器 · 渲染性能");
+  assert.deepEqual(
+    storage.batch.pending(owner).plans.map((p) => p.id),
+    ["alpha"]
+  );
+  await click("取消");
+  await show("编辑器 · 粘贴预览");
+  store.protectStorage("beta", 0);
+  await click("刷新存储");
+  await show("编辑器 · 粘贴预览");
+  await all();
+  await app.getByLabel("批量清理缓存").selectOption("rust");
+  await show("构建缓存清理预览");
+  await snap("cache-preview");
+  assert.equal(await app.getByText("确认删除", { exact: true }).count(), 0);
+  assert.equal(await app.getByText(/node_modules/).count(), 0);
+  await click("确认清理缓存");
+  await show("已清理 2 个缓存目录");
+  for (const id of ["alpha", "beta"]) {
+    const dir = path.join(home, "clones", id, "dev-1");
+    assert.ok(!fs.existsSync(path.join(dir, "target", "debug")));
+    assert.ok(fs.existsSync(path.join(dir, "node_modules", "local", "index.js")));
+    assert.equal(fs.readFileSync(path.join(dir, "result"), "utf8"), "keep");
+  }
+  await all();
+  await app.getByLabel("批量删除").selectOption("workspace");
+  await show("删除预览");
+  const confirm = app.getByRole("button", { name: "确认删除" });
+  assert.ok(await confirm.isDisabled());
+  await snap("delete");
+  await click("取消");
+  await show("编辑器 · 粘贴预览");
+  const staged = await storageCall(storage, owner, "swarm_manage", {
+    action: "preview_delete",
+    targets: [{ id: "alpha", library: "current" }],
+    scope: "workspace"
+  });
+  assert.ok(!staged.isError);
+  await click("刷新存储");
+  await click("查看待确认清单 · 1 个团队");
+  await app.getByRole("checkbox", { name: "确认丢弃独立目录" }).check();
+  await confirm.click();
+  await show("成功 1");
+  assert.ok(!fs.existsSync(path.join(home, "clones", "alpha", "dev-1")));
+  assert.equal(fs.readFileSync(path.join(home, "clones", "beta", "dev-1", "result"), "utf8"), "keep");
+  assert.equal(store.getSwarm("active").status, "ACTIVE");
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS: packaged panel · verify, cancel, repair only, blockers, batch archive/restore, selective Rust cleanup, cancel, agent handoff and explicit delete"
+  );
+} finally {
+  await browser?.close();
+  storage.close();
+  store.close();
+  fs.rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+}

@@ -96,7 +96,7 @@ describe("Single-process stdio MCP server (dist/mcp-server.js)", () => {
         };
       };
       const toolNames = (listRes.result?.tools ?? []).map((t) => t.name).sort();
-      expect(toolNames).toEqual(["post_message", "read_board", "swarm", "swarm_board", "swarm_board_action", "swarm_cleanup", "swarm_dashboard", "swarm_protect", "swarm_storage", "swarm_wait"]);
+      expect(toolNames).toEqual(["post_message", "read_board", "swarm", "swarm_board", "swarm_board_action", "swarm_cleanup", "swarm_dashboard", "swarm_manage", "swarm_protect", "swarm_storage", "swarm_wait"]);
       const swarmDef = listRes.result?.tools?.find((t) => t.name === "swarm");
       expect(swarmDef?.inputSchema?.properties).toHaveProperty("members");
       expect(swarmDef?.inputSchema?.properties).toHaveProperty("skills");

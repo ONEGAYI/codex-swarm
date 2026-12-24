@@ -3,7 +3,7 @@ import path from "node:path";
 import type { SandboxMode } from "./contracts.js";
 import { SwarmError } from "./errors.js";
 
-export const CODEX_SWARM_VERSION = "0.6.0";
+export const CODEX_SWARM_VERSION = "0.8.0";
 
 export const MAIN_CHANNEL_NAME = "main";
 export const COORDINATOR_INSTANCE_ID = "coordinator#1";
@@ -30,6 +30,7 @@ export const WAKEUP_MAX_DELAY_MS = 400;
 export const INTERRUPT_WAIT_TIMEOUT_MS = 5_000;
 export const WORKER_IDLE_EVICT_MS = 1_800_000;
 export const WORKER_IDLE_SCAN_INTERVAL_MS = 60_000;
+export const ARCHIVE_DAYS = [0, 7, 14, 30, 90];
 export const COORDINATOR_WAIT_HEARTBEAT_MS = 30_000;
 export const COORDINATOR_WAIT_LEASE_MS = 1_800_000;
 export const MONITOR_SCAN_INTERVAL_MS = 15_000;

@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.6.0`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.8.0`).
 
 ---
 
@@ -32,6 +32,14 @@ src/
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
 │   ├── owned-directories.ts        # Windows lease directory creation, preflight and identity checks
 │   ├── roster-manager.ts           # Worker spawn (fork/cold), batch add, model hot-swap, & cascade kill
+│   ├── storage-archive.ts           # Archive eligibility and per-session diagnostics
+│   ├── storage-recovery.ts          # Disconnected host checks
+│   ├── storage-repair.ts            # Evidence and one-shot review for stale coordinator flags on closed teams
+│   ├── storage-libraries.ts         # Current and legacy catalogs, scheduling and policy
+│   ├── storage-manager.ts           # Inventory, revisions and cleanup execution
+│   ├── storage-batch.ts             # Chat-scoped previews and per-team receipts
+│   ├── storage-cache.ts             # Cargo and Node directory identification
+│   ├── storage-workspace.ts         # Managed directory, Git and removal checks
 │   ├── turn-driver.ts              # Turn execution, streaming deltas/diffs, compaction/quota handling
 │   ├── wakeup-scheduler.ts         # Micro-batched debounced mention wakeups & coordinator wait notifications
 │   ├── windows-directory-access.ts # Windows-only read-only check for READ_CONTROL and WRITE_DAC
@@ -39,7 +47,9 @@ src/
 │   ├── workspace-manager.ts        # inherit leases, share worktrees + dependency junctions, branch clones, batch merge
 │   └── workspace-ops.ts            # Per-turn fileChange & diff auditing against owned_paths leases
 ├── mcp/
-│   ├── tool-schemas.ts             # Zod v4 strict schemas & JSON Schemas for coordinator (4) and worker (3) tools
+│   ├── manage.ts                   # Coordinator storage queries and management
+│   ├── storage.ts                  # Panel previews, confirmation and storage tool routing
+│   ├── tool-schemas.ts             # Strict schemas for core coordinator and worker tools
 │   └── tool-dispatch.ts            # MCP tools/call dispatcher & structured error payload formatter
 └── ui/
     ├── web-server.ts               # 127.0.0.1 HTTP+SSE server (live + offline read-only modes) & CSP/frame guards
@@ -81,6 +91,9 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 - `channels` & `channel_events`: `main` (immutable) plus topic channels and membership events.
 - `messages` & `message_recipients`: Sequenced `#seq` posts with `kind`, `delivery_mode`, `artifacts_json`, `full_brief_text`, and normalized recipient rows (`message_recipients(swarm_id, target_instance_id, msg_seq)`) for O(matching messages) unread queries.
 - `monitor_alerts`: Active/resolved stall, compaction, and dependency-cycle tracking keys.
+- `storage_policy` holds per-library idle thresholds in the current database. `storage_protection` and `storage_archive` are local to the owning library. The latter records the last archive/restore time independently of board activity.
+
+MCP startup and hourly sweeps share the panel's archive assessment. The final SQLite transaction checks the team, member and archive-time snapshot and protection before closing a verified disconnected team or archiving a completed one. No automatic path removes workspaces, deletes threads or archives Codex chats. `swarm_manage` prepares deletion manifests; the panel obtains the one-use confirmation token scoped to its connection and thread. Each target is rechecked separately.
 
 ### Hybrid Pull & Byte Budgets
 

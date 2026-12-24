@@ -47,6 +47,7 @@ interface MockThread {
 class MockAppServer implements IAppServerClient {
   public readonly calls: Array<{ method: string; params: unknown }> = [];
   public readonly threads: MockThread[] = [];
+  public readonly forkConfig = new Map<string, Record<string, unknown>>();
   public mcpServers: Record<string, unknown> = {
     swarm: {},
     swarm_direct: {},
@@ -137,7 +138,9 @@ class MockAppServer implements IAppServerClient {
         throw new SwarmError("APP_SERVER_RPC_ERROR", `thread/fork rejected #${this.workerForkAttempt}`);
       }
       this.threadSeq += 1;
-      return { thread: { id: `worker-thread-${this.threadSeq}`, attachedToThreadId: p.threadId } } as TResponse;
+      const id = `worker-thread-${this.threadSeq}`;
+      this.forkConfig.set(id, p.config as Record<string, unknown>);
+      return { thread: { id, attachedToThreadId: p.threadId } } as TResponse;
     }
 
     if (method === "thread/inject_items") {
@@ -653,9 +656,14 @@ describe("v0.4.1 transport, spec replay fork, sibling KV cache, and worker capab
     if (!("added" in res)) throw new Error("expected added");
     expect(appServer.calls.filter((c) => c.method === "config/read")).toHaveLength(2);
 
-    const startCalls = appServer.calls.filter((c) => c.method === "thread/fork");
-    const plainCfg = (startCalls[1]!.params as { config: Record<string, unknown> }).config;
-    const replCfg = (startCalls[2]!.params as { config: Record<string, unknown> }).config;
+    // Workspace preflight and thread/fork run concurrently. The returned ID,
+    // not the order of RPC arrival, associates each configuration with a worker.
+    const configFor = (name: string) => {
+      const worker = res.added.find((m) => m.name === name)!;
+      return appServer.forkConfig.get(worker.thread_id!)!;
+    };
+    const plainCfg = configFor("plain");
+    const replCfg = configFor("repl");
 
     expect(plainCfg).not.toHaveProperty("mcp_servers.node_repl.enabled");
     expect(plainCfg).not.toHaveProperty("mcp_servers.extra_tool.enabled");
