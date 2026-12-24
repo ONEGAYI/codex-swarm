@@ -396,6 +396,32 @@ export class StorageManager {
     return { id, file: thread.path, bytes: stat.size, modified: stat.mtimeMs, parent };
   }
 
+  // Display-only inventory. A locked team never yields an executable plan,
+  // even if every directory looks like a disposable build artifact.
+  async observeLockedCaches(id: string, kind?: CacheKind) {
+    const team = this.store.getSwarm(id);
+    if (!team) return;
+    const members = this.store.listMembers(id);
+    const until = this.store.protectedUntil(id);
+    if (!reason(team, members) && until !== -1 && until <= Date.now()) return;
+    const caches: CacheEntry[] = [];
+    for (const worker of members) {
+      if (worker.role !== "worker") continue;
+      const root = ownedDir(this.home, id, worker);
+      if (root) {
+        const inventory = await inspectWorkspace(root, worker.instanceId);
+        caches.push(...inventory.caches.filter((c) => !kind || c.kind === kind));
+      }
+    }
+    if (!caches.length) return;
+    return {
+      title: team.title,
+      originId: team.coordinatorThreadId,
+      caches,
+      bytes: caches.reduce((n, c) => n + c.bytes, 0)
+    };
+  }
+
   private async cachePlan(id: string, workers: MemberRecord[], cacheKind?: CacheKind) {
     const caches: CacheEntry[] = [];
     const cacheSkips: string[] = [];

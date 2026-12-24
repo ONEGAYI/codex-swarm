@@ -596,3 +596,27 @@ it("retains files created during the final workspace host read", async () => {
   expect(receipt.results[0]?.status).toBe("skipped");
   expect(fs.readFileSync(path.join(dir, "last-minute"), "utf8")).toBe("important");
 });
+
+it("keeps a locked completed team's cache candidates out of the actionable manifest", async () => {
+  const { dir, service, swarmId: id, store, deleted } = await setup();
+  const { artifact } = cacheFixture(dir);
+  // Reproduce a historical record in which a wait overwrote the terminal member state.
+  store.setSwarmStatus(id, "ACTIVE");
+  store.updateMemberRuntime(id, "coordinator#1", { runState: "working" });
+  store.setSwarmStatus(id, "COMPLETED");
+  const batch = new StorageBatch(() => service);
+  const result = await batch.preview("operator", [{ library: "current", id }], "cache", "rust");
+  expect(result.plans).toEqual([]);
+  expect(batch.pending("operator")).toBeUndefined();
+  expect(result.skipped[0]).toMatchObject({
+    reason: expect.stringContaining("coordinator#1"),
+    observed: {
+      originId: "main",
+      bytes: 6,
+      caches: [{ kind: "rust", instance: "dev#1" }]
+    }
+  });
+  expect(fs.existsSync(artifact)).toBe(true);
+  expect(deleted).toEqual([]);
+  expect(store.getMemberByInstanceId(id, "coordinator#1")?.runState).toBe("working");
+});

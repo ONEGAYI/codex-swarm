@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.7.0`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.7.1`).
 
 ---
 

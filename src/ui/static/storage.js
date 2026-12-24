@@ -677,11 +677,21 @@ export function storageView(root, call, back) {
     const cancel = () => request("swarm_storage", { cancelBatch: true });
     const cacheOnly = batch.scope === "cache";
     const total = batch.plans.reduce((sum, p) => sum + p.bytes, 0);
+    const excluded = batch.skipped.reduce((n, item) => n + (item.observed?.bytes ?? 0), 0);
     const workspaces = batch.plans.some((p) => p.workspaces.length);
     storage.replaceChildren(
       button("‹ 取消并返回", cancel, "back"),
       node("h2", cacheOnly ? "构建缓存清理预览" : "删除预览 · " + scopes[batch.scope]),
-      node("div", format(total), "total"),
+      node("div", format(total) + (excluded ? " 可清理" : ""), "total"),
+      ...(excluded
+        ? [
+            node(
+              "p",
+              "已识别 " + format(total + excluded) + " · 锁定 " + format(excluded) + "，不在清理范围内。",
+              "hint"
+            )
+          ]
+        : []),
       node(
         "p",
         "涉及 " +
@@ -738,8 +748,25 @@ export function storageView(root, call, back) {
       if (batch.scope === "all") list.append(node("b", "团队看板 · " + plan.messages + " 条消息"));
       storage.append(list);
     }
-    for (const skip of batch.skipped)
-      storage.append(node("p", "跳过 " + label(skip) + "：" + skip.reason, "hint"));
+    for (const skip of batch.skipped) {
+      const info = skip.observed;
+      if (!info) {
+        storage.append(node("p", "跳过 " + label(skip) + "：" + skip.reason, "hint"));
+        continue;
+      }
+      const locked = node("section", "", "blocked");
+      locked.append(
+        node("h2", "已跳过 · " + info.title + " · " + format(info.bytes)),
+        node("p", skip.reason + "。请核对原会话，状态确认前不清理。", "warning"),
+        node("small", "原会话：" + (info.originId || "未登记"))
+      );
+      for (const entry of info.caches)
+        locked.append(
+          node("p", entry.instance + " · " + cacheNames[entry.kind] + " · " + format(entry.bytes)),
+          node("code", entry.dir)
+        );
+      storage.append(locked);
+    }
     if (!batch.batchToken) return;
     const discard = checkbox("确认丢弃独立目录");
     const confirm = button(

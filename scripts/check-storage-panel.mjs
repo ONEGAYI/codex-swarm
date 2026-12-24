@@ -142,6 +142,21 @@ try {
   await show("已归档 0");
   assert.equal(store.getSwarm("alpha").status, "COMPLETED");
   await click("全部 2");
+  // Simulate a second operator protecting a selected team. It must remain
+  // visible in the preview, but outside the ticket's actionable targets.
+  store.protectStorage("beta", -1);
+  await all();
+  await app.getByLabel("批量清理缓存").selectOption("rust");
+  await show("已跳过 · 编辑器 · 渲染性能");
+  assert.deepEqual(
+    storage.batch.pending(owner).plans.map((p) => p.id),
+    ["alpha"]
+  );
+  await click("取消");
+  await show("编辑器 · 粘贴预览");
+  store.protectStorage("beta", 0);
+  await click("刷新存储");
+  await show("编辑器 · 粘贴预览");
   await all();
   await app.getByLabel("批量清理缓存").selectOption("rust");
   await show("构建缓存清理预览");

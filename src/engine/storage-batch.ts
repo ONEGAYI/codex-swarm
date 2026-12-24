@@ -9,7 +9,11 @@ type Batch = {
   expires: number;
   scope: Scope;
   plans: (Plan & { library: Library })[];
-  skipped: (Target & { status: "skipped"; reason: string })[];
+  skipped: (Target & {
+    status: "skipped";
+    reason: string;
+    observed?: Awaited<ReturnType<StorageManager["observeLockedCaches"]>>;
+  })[];
 };
 export const message = (error: unknown) => (error instanceof Error ? error.message : "操作失败，请重新核验");
 
@@ -44,7 +48,15 @@ export class StorageBatch {
         const plan = await this.get(target.library).plan(target.id, scope, cacheKind);
         plans.push({ ...plan, library: target.library });
       } catch (e) {
-        skipped.push({ ...target, status: "skipped", reason: message(e) });
+        let observed;
+        if (scope === "cache") {
+          try {
+            observed = await this.get(target.library).observeLockedCaches(target.id, cacheKind);
+          } catch {
+            /* Preserve the original refusal if the library or directory is unavailable. */
+          }
+        }
+        skipped.push({ ...target, status: "skipped", reason: message(e), ...(observed ? { observed } : {}) });
       }
     }
     const manifest = { plans, skipped, scope, expires: Date.now() + 120000 };

@@ -934,7 +934,12 @@ export class SwarmStore {
       archiveRef: "archive_ref"
     };
     return this.tx(() => {
-      this.requireMember(swarmId, instanceId);
+      const member = this.requireMember(swarmId, instanceId);
+      // Completion can race a pending wait's wakeup or cancellation, even in
+      // another process. Check inside the same write transaction.
+      if (instanceId === COORDINATOR_INSTANCE_ID &&
+          (patch.runState === "waiting" || patch.runState === "working") &&
+          this.requireSwarm(swarmId).status !== "ACTIVE") return member;
       const sets: string[] = ["updated_at_ms=?"];
       const vals: SQLInputValue[] = [now];
       for (const [k, v] of Object.entries(patch)) {

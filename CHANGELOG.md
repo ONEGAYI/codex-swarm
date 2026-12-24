@@ -4,6 +4,19 @@ All notable changes to `codex-swarm` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-24
+
+修正已结束团队的等待状态。缓存清理预览分别显示纳入清单的大小和因保护或状态冲突而跳过的目录。
+
+### Bug 修复
+
+**结束后的等待与缓存预览**（MCP 与侧栏，#7）
+
+- 对已结束或已归档团队再次调用 `swarm_wait`，直接返回当前游标，不将协调者写回等待或工作状态。正在进行的等待结束时也会检查团队状态。
+- 在缓存预览中列出已跳过团队的缓存类型、路径、大小和原因。这些目录仅供查看，不属于本次清理目标。
+
+> **升级提示**：已存在的冲突状态不会被自动改写。遇到「团队已结束、协调者仍在工作」时请先核对原会话。
+
 ## [0.7.0] - 2026-12-24
 
 可以直接问 Agent 哪些团队占用空间、哪些会话阻止了归档，再到侧栏核对清理范围。归档保留全部数据；释放空间时可以只清理构建缓存。
@@ -57,5 +70,6 @@ Initial public open-source release of `codex-swarm`.
 - **Open-Source Repository Infrastructure**: Apache-2.0 `LICENSE`, English & Simplified Chinese READMEs, architecture guide, GitHub Actions CI/Release workflows, issue/PR templates, Dependabot, `CONTRIBUTING.md`, and `SECURITY.md`.
 
 <!-- 变更链接 -->
+[0.7.1]: https://github.com/ONEGAYI/codex-swarm/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/ONEGAYI/codex-swarm/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ONEGAYI/codex-swarm/commits/v0.6.0

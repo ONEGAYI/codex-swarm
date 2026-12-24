@@ -437,6 +437,12 @@ export class WakeupScheduler {
     }
     const swarmId = resolved.swarm.swarmId;
 
+    // A history lookup may resolve the last closed team. Do not park a
+    // finished coordinator, advance cursors or refresh its activity clock.
+    const current = this.store.getSwarm(swarmId);
+    if (current?.status !== "ACTIVE")
+      return { status: "woken", head_seq: current?.headSeq ?? resolved.swarm.headSeq, messages: [] };
+
     // Track A (Legacy compat if worker invokes swarm_wait): fast-path unread check or immediate park note (no parkArmed state)
     if (caller.role === "worker") {
       const fastMatches = this.store.getPendingWakeMessages({
@@ -592,7 +598,7 @@ export class WakeupScheduler {
 
         const heartbeatTimer = setInterval(() => {
           const s = this.store.getSwarm(swarmId);
-          if (!s) {
+          if (s?.status !== "ACTIVE") {
             onShutdown();
             return;
           }

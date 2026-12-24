@@ -945,6 +945,16 @@ describe("v0.5.2 Slice 2: Store, Monitor, TurnDriver, Wakeups, Lifecycle & MCP S
     expect(store.getSwarm(swarmId)?.status).toBe("COMPLETED");
     expect(store.getMemberByInstanceId(swarmId, "coordinator#1")?.runState).toBe("stopped");
 
+    // A late or aborted wait must never turn the stopped coordinator back into a working one.
+    const final = store.getSwarm(swarmId)!;
+    const stopped = store.getMemberByInstanceId(swarmId,"coordinator#1");
+    const abort = new AbortController();
+    abort.abort();
+    const late = await lifecycle.handleSwarmWait(coordCaller,{since:final.headSeq},undefined,abort.signal);
+    expect(late).toMatchObject({status:"woken",head_seq:final.headSeq,messages:[]});
+    expect(store.getMemberByInstanceId(swarmId,"coordinator#1")).toEqual(stopped);
+    expect(store.getSwarm(swarmId)).toEqual(final);
+
     // Posting another [done] after completion must NOT silently create an orphan "Untitled Swarm"
     await expect(
       lifecycle.handlePostMessage(coordCaller, {
