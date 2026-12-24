@@ -123,6 +123,7 @@ export async function manage(storage: StorageLibraries, owner: string, args: unk
             t.title,
             t.projectPath,
             t.originId,
+            ...t.workers.flatMap((w) => [w.member, w.threadId]),
             ...t.blockers.flatMap((b) => [b.threadId, b.member])
           ].some((v) => v?.toLowerCase().includes(term)))
     );

@@ -46,6 +46,31 @@ it("does not borrow another private bridge's team when both thread IDs are absen
   }
 });
 
+it("denies storage on an unbound shared lease until the host supplies a thread", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-storage-lease-"));
+  const { rpc, close } = await harness(dir);
+  try {
+    await rpc("codex/connection/open", { leaseId: "pending" });
+    const invoke = (args: object, threadId?: string) =>
+      rpc("tools/call", {
+        name: "swarm_manage",
+        arguments: args,
+        _meta: { "codex/connectionLease": "pending", threadId }
+      });
+    for (const args of [
+      { action: "list" },
+      { action: "policy", library: "current", days: 0 },
+      { action: "archive", targets: [{ library: "current", id: "team" }] }
+    ]) {
+      expect((await invoke(args)).result.isError).toBe(true);
+    }
+    expect((await invoke({ action: "list" }, "owner")).result.structuredContent.policy.current).toBe(7);
+  } finally {
+    await close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("denies worker-thread management even over the coordinator transport", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-boundary-"));
   const { server, tool, rpc, close } = await harness(dir);

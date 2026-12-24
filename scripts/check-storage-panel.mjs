@@ -121,7 +121,7 @@ try {
   await click("取消");
   await show("编辑器 · 渲染性能");
   await click("需要处理 1");
-  await show("thread-active");
+  await app.locator(".issues").getByText("thread-active", { exact: false }).first().waitFor();
   await show("等待回合结束");
   await page.setViewportSize({ width: 320, height: 880 });
   await snap("blocked");
@@ -134,6 +134,9 @@ try {
   await click("确认归档");
   await show("成功 2");
   await click("已归档 2");
+  await app.getByRole("searchbox").fill("thread-alpha");
+  assert.equal(await app.locator("article").count(), 1);
+  await app.getByRole("searchbox").fill("编辑器");
   await all();
   await click("恢复到已结束");
   await show("已归档 0");

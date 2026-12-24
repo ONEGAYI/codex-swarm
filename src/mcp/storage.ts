@@ -16,7 +16,9 @@ const protect = z
     days: z.union([z.literal(-1), z.literal(0), z.literal(7), z.literal(30)])
   })
   .strict();
-const confirm = z.object({ library, token: z.string().uuid() }).strict();
+const confirm = z
+  .object({ library, token: z.string().uuid(), discardWorkspaces: z.boolean().default(false) })
+  .strict();
 const appOnly = { ui: { visibility: ["app"], resourceUri: resource.uri } };
 export const storageTools = [
   manageTool,
@@ -94,8 +96,8 @@ export async function storageCall(
           .safeParse(args);
         if (batch.success)
           return storage.batch.commit(owner, batch.data.batchToken, batch.data.discardWorkspaces);
-        const { library, token } = confirm.parse(args);
-        return storage.get(library).confirm(owner, token);
+        const { library, token, discardWorkspaces } = confirm.parse(args);
+        return storage.get(library).confirm(owner, token, discardWorkspaces);
       }
       if (name !== "swarm_storage") throw Error("未知存储操作");
       if (z.object({}).strict().safeParse(args).success)

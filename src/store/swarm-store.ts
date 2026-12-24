@@ -662,10 +662,24 @@ export class SwarmStore {
     });
   }
 
+  // A protection toggle must revoke earlier previews even after restoring the
+  // same deadline, including work queued in another process.
+  public protectionRevision(swarmId: string): number {
+    const columns = this.db.prepare("PRAGMA table_info(storage_protection)").all();
+    if (!columns.some(c => c.name === "revision")) return 0;
+    const row = this.db.prepare("SELECT revision FROM storage_protection WHERE swarm_id=?").get(swarmId);
+    return Number(row?.revision ?? 0);
+  }
+
   public protectStorage(swarmId: string, until: number): void {
-    this.requireSwarm(swarmId);
-    this.db.exec("CREATE TABLE IF NOT EXISTS storage_protection (swarm_id TEXT PRIMARY KEY REFERENCES swarms(swarm_id) ON DELETE CASCADE, until_ms INTEGER NOT NULL)");
-    this.db.prepare("INSERT OR REPLACE INTO storage_protection(swarm_id,until_ms) VALUES (?,?)").run(swarmId, until);
+    this.tx(() => {
+      this.requireSwarm(swarmId);
+      this.db.exec("CREATE TABLE IF NOT EXISTS storage_protection (swarm_id TEXT PRIMARY KEY REFERENCES swarms(swarm_id) ON DELETE CASCADE, until_ms INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0)");
+      if (!this.db.prepare("PRAGMA table_info(storage_protection)").all().some(c => c.name === "revision"))
+        this.db.exec("ALTER TABLE storage_protection ADD COLUMN revision INTEGER NOT NULL DEFAULT 0");
+      this.db.prepare(`INSERT INTO storage_protection(swarm_id,until_ms,revision) VALUES (?,?,1)
+        ON CONFLICT(swarm_id) DO UPDATE SET until_ms=excluded.until_ms,revision=revision+1`).run(swarmId, until);
+    });
   }
 
   public assertNotProtected(swarmId: string): void {

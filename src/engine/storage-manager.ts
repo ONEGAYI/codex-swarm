@@ -17,6 +17,8 @@ import {
   measure,
   ownedDir,
   removeWorkspace,
+  workspaceRisks,
+  directoryIdentity,
   type WorkspaceTarget
 } from "./storage-workspace.js";
 
@@ -30,10 +32,19 @@ export type Plan = {
   projectPath: string;
   originId: string | null;
   revision: number;
+  protectionRevision: number;
   status: SwarmRecord["status"];
   changed: number | null;
   messages: number;
-  workspaces: (WorkspaceTarget & { bytes: number; files: number; instance: string })[];
+  workspaces: (WorkspaceTarget & {
+    bytes: number;
+    files: number;
+    instance: string;
+    threadId: string | null;
+    identity: string;
+    lastChange: number;
+  })[];
+  risks: { member: string; warnings: string[] }[];
   cacheKind?: CacheKind;
   caches: CacheEntry[];
   cacheSkips: string[];
@@ -67,7 +78,7 @@ export class StorageManager {
   private readonly tickets = new Map<string, Ticket>();
   private readonly recovery = new Map<
     string,
-    { owner: string; id: string; expires: number; snapshot: string }
+    { owner: string; id: string; expires: number; snapshot: string; unloaded: string[] }
   >();
   private readonly busy = new Set<string>();
   constructor(
@@ -144,7 +155,7 @@ export class StorageManager {
     if (!team) throw Error("团队不存在");
     const members = this.store.listMembers(id);
     if (team.status !== "ACTIVE") throw Error("该团队已经结束");
-    const { blockers } = await this.archive.inspect(team, members, true);
+    const { blockers, unloaded } = await this.archive.inspect(team, members, true);
     if (blockers.length)
       throw Error(
         blockers
@@ -152,18 +163,19 @@ export class StorageManager {
           .join("；")
       );
     const workers = members.filter((m) => m.role === "worker" && m.phase !== "KILLED");
-    return { team, count: workers.length, snapshot: JSON.stringify([team, members]) };
+    return { team, count: workers.length, unloaded, snapshot: JSON.stringify([team, members]) };
   }
   async reviewLost(owner: string, id: string) {
-    const { team, count, snapshot } = await this.verifyLost(id);
+    const { team, count, snapshot, unloaded } = await this.verifyLost(id);
     const token = randomUUID();
     for (const [key, t] of this.recovery)
       if (t.expires <= Date.now() || t.owner === owner) this.recovery.delete(key);
-    this.recovery.set(token, { owner, id, snapshot, expires: Date.now() + 120000 });
+    this.recovery.set(token, { owner, id, snapshot, unloaded, expires: Date.now() + 120000 });
     return {
       id,
       token,
       scope: "recover",
+      unloaded,
       title: team.title,
       projectPath: team.repoRoot ?? team.cwd,
       originId: team.coordinatorThreadId,
@@ -299,6 +311,7 @@ export class StorageManager {
         projectPath,
         originId,
         originState,
+        workers: workers.map((m) => ({ member: m.instanceId, threadId: m.threadId })),
         projectMissing,
         pathProblem,
         ...review,
@@ -418,6 +431,9 @@ export class StorageManager {
     if (!scopes.includes(scope) || (cacheKind !== undefined && scope !== "cache"))
       throw Error("无效清理范围");
     const { team, workers } = this.team(id);
+    const protectionRevision = this.store.protectionRevision(id);
+    const changed = this.store.archiveTime(id);
+    const risks: Plan["risks"] = [];
     const workspaces: Plan["workspaces"] = [];
     const threads: ThreadTarget[] = [];
     const { caches, cacheSkips } =
@@ -427,8 +443,15 @@ export class StorageManager {
         if (scope === "workspace" && m.threadId && m.workspaceMode !== "inherit")
           await this.readIdle(m.threadId);
         const target = workspaceTarget(this.home, team, m);
-        if (target) this.assertExclusive(id, target.dir);
-        if (target) workspaces.push({ ...target, ...(await measure(target.dir)), instance: m.instanceId });
+        if (!target) continue;
+        this.assertExclusive(id, target.dir);
+        risks.push({ member: m.instanceId, warnings: await workspaceRisks(target) });
+        workspaces.push({
+          ...target,
+          ...(await measure(target.dir)),
+          instance: m.instanceId,
+          threadId: m.threadId
+        });
       }
     if (scope === "history" || scope === "all") {
       const ids = this.store.listWorkerThreadIdsForCleanup(id);
@@ -475,7 +498,9 @@ export class StorageManager {
       originId: team.coordinatorThreadId,
       revision: team.updatedAtMs,
       status: team.status,
-      changed: this.store.archiveTime(id),
+      changed,
+      protectionRevision,
+      risks,
       messages: team.headSeq,
       workspaces,
       threads,
@@ -494,34 +519,43 @@ export class StorageManager {
     this.tickets.set(token, { owner, plan, expires: Date.now() + 120000 });
     return { ...plan, token };
   }
-  async confirm(owner: string, token: string) {
+  async confirm(owner: string, token: string, discardWorkspaces = false) {
     const lost = this.recovery.get(token);
     if (lost) {
       if (lost.owner !== owner || lost.expires <= Date.now()) throw Error("核验已失效");
       this.recovery.delete(token);
       const fresh = await this.verifyLost(lost.id);
-      if (fresh.snapshot !== lost.snapshot) throw Error("团队状态已变化，请重新核验");
+      if (fresh.snapshot !== lost.snapshot || !isDeepStrictEqual(fresh.unloaded, lost.unloaded))
+        throw Error("团队状态已变化，请重新核验");
       this.writable().endDisconnected(lost.id, lost.snapshot);
       return { ended: true, removedBytes: 0, workspaces: 0, threads: 0, boardRemoved: false };
     }
     const ticket = this.tickets.get(token);
     if (!ticket || ticket.owner !== owner || ticket.expires <= Date.now())
       throw Error("确认已失效，请重新预览");
+    if (ticket.plan.workspaces.length && !discardWorkspaces)
+      throw Error("请单独确认丢弃独立目录内的全部成果");
     this.tickets.delete(token);
-    return this.execute(ticket.plan);
+    return this.execute(ticket.plan, discardWorkspaces);
+  }
+
+  private unchanged(plan: Plan) {
+    const data = this.team(plan.id);
+    if (
+      data.team.status !== plan.status ||
+      data.team.updatedAtMs !== plan.revision ||
+      this.store.archiveTime(plan.id) !== plan.changed ||
+      this.store.protectionRevision(plan.id) !== plan.protectionRevision
+    )
+      throw Error("团队状态或保护期已变更，请重新预览");
+    return data;
   }
 
   private cacheOwner(plan: Plan, entry: CacheEntry) {
-    const { team, workers } = this.team(plan.id);
+    const { workers } = this.unchanged(plan);
     const worker = workers.find((m) => m.instanceId === entry.instance);
     const root = worker && ownedDir(this.home, plan.id, worker);
-    if (
-      !root ||
-      team.status !== plan.status ||
-      team.updatedAtMs !== plan.revision ||
-      this.store.archiveTime(plan.id) !== plan.changed
-    )
-      throw Error("工作区或团队状态已变更");
+    if (!root) throw Error("工作区或团队状态已变更");
     this.assertExclusive(plan.id, root);
     assertCachePath(root, entry);
     return { root, thread: worker.threadId };
@@ -546,47 +580,49 @@ export class StorageManager {
     return { removedBytes, workspaces: 0, threads: 0, caches: plan.caches.length, boardRemoved: false };
   }
 
-  async execute(
-    plan: Plan,
-    verify?: (workspace: Plan["workspaces"][number]) => Promise<void>,
-    onWrite?: () => void
-  ) {
+  async execute(plan: Plan, discardWorkspaces: boolean, onWrite?: () => void) {
     const { id, scope } = plan;
     if (this.busy.has(id)) throw Error("正在清理该团队");
     this.busy.add(id);
     let removedBytes = 0;
     try {
+      if (plan.workspaces.length && !discardWorkspaces) throw Error("请单独确认丢弃独立目录内的全部成果");
       const freshPlan = await this.plan(id, scope, plan.cacheKind);
-      // The user selects directories, not a snapshot of their contents.
-      const identity = (p: Plan) => ({
-        ...p,
-        bytes: 0,
-        workspaces: p.workspaces.map(({ files, bytes, ...item }) => item)
-      });
-      if (
-        !isDeepStrictEqual(identity(plan), identity(freshPlan)) ||
-        (verify && !isDeepStrictEqual(plan, freshPlan))
-      )
-        throw Error("预览后目标已变，请重新检查");
-      if (verify) for (const item of freshPlan.workspaces) await verify(item);
+      if (!isDeepStrictEqual(plan, freshPlan)) throw Error("预览后目标已变，请重新检查");
       if (scope === "cache") return await this.clearCaches(freshPlan, onWrite);
       for (const item of freshPlan.workspaces) {
-        const { team, workers } = this.team(id);
-        const m = workers.find((w) => w.instanceId === item.instance);
-        const { bytes, files, instance, ...target } = item;
-        if (m?.threadId) await this.readIdle(m.threadId);
-        if (!m || !isDeepStrictEqual(target, workspaceTarget(this.home, team, m)))
-          throw Error("工作区已变更");
-        this.team(id);
-        this.assertExclusive(id, target.dir);
-        onWrite?.();
-        await removeWorkspace(target);
+        const { bytes, files, instance, identity, lastChange, threadId, ...target } = item;
+        const validate = () => {
+          const { team, workers } = this.unchanged(plan);
+          const worker = workers.find((w) => w.instanceId === instance);
+          if (
+            !worker ||
+            worker.threadId !== threadId ||
+            !isDeepStrictEqual(target, workspaceTarget(this.home, team, worker)) ||
+            directoryIdentity(target.dir) !== identity
+          )
+            throw Error("工作区已变更");
+          this.assertExclusive(id, target.dir);
+        };
+        validate();
+        await removeWorkspace(target, async () => {
+          if (threadId) await this.readIdle(threadId);
+          validate();
+          const risk = plan.risks.find((r) => r.member === instance);
+          if (
+            !isDeepStrictEqual(risk?.warnings, await workspaceRisks(target)) ||
+            !isDeepStrictEqual({ bytes, files, identity, lastChange }, await measure(target.dir))
+          )
+            throw Error("工作空间内容或风险已变更，请重新预览");
+          validate();
+          onWrite?.();
+        });
         removedBytes += bytes;
       }
       for (const item of plan.threads) {
         const fresh = await this.thread(item.id, !item.parent, new Set(plan.threads.map((t) => t.id)));
         if (!isDeepStrictEqual(fresh, item)) throw Error("会话已变更，请刷新");
-        this.team(id);
+        this.unchanged(plan);
         const writer = this.writable();
         onWrite?.();
         await this.host.request("thread/delete", { threadId: item.id });
@@ -595,7 +631,7 @@ export class StorageManager {
         removedBytes += item.bytes;
       }
       if (scope === "all") {
-        this.team(id);
+        this.unchanged(plan);
         onWrite?.();
         this.writable().deleteSwarm(id);
       }

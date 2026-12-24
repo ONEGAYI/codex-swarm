@@ -43,9 +43,16 @@ export function ownedDir(home: string, swarmId: string, m: MemberRecord) {
   return dir;
 }
 
+export function directoryIdentity(root: string) {
+  const st = fs.lstatSync(root, { bigint: true });
+  if (!st.isDirectory() || st.isSymbolicLink()) throw Error("工作区已被替换");
+  return [st.dev, st.ino, st.birthtimeNs].join(":");
+}
 export async function measure(root: string) {
-  const { bytes, files } = await inspectWorkspace(root);
-  return { bytes, files };
+  const identity = directoryIdentity(root);
+  const { bytes, files, lastChange } = await inspectWorkspace(root);
+  if (identity !== directoryIdentity(root)) throw Error("扫描时工作区已变更");
+  return { bytes, files, identity, lastChange };
 }
 
 export async function verifyCache(root: string, cache: CacheEntry) {
@@ -104,7 +111,10 @@ export function workspaceTarget(home: string, team: SwarmRecord, m: MemberRecord
   };
 }
 
-export async function removeWorkspace({ dir, repo, branch, mode }: WorkspaceTarget) {
+export async function removeWorkspace(
+  { dir, repo, branch, mode }: WorkspaceTarget,
+  beforeRemoval: () => Promise<void>
+) {
   if (mode === "share" && repo && fs.existsSync(path.join(repo, ".git"))) {
     // Only modify the original repo's own registration. No status, diff or ancestry checks.
     const list = await git(repo, "worktree", "list", "--porcelain", "-z");
@@ -115,6 +125,7 @@ export async function removeWorkspace({ dir, repo, branch, mode }: WorkspaceTarg
     if (registration) {
       if (same(dir, repo) || !fs.lstatSync(path.join(dir, ".git")).isFile())
         throw Error("不能移除项目主目录");
+      await beforeRemoval();
       await git(repo, "worktree", "remove", "--force", dir);
       if (registration.split("\0").includes("branch refs/heads/" + branch)) {
         await git(repo, "branch", "-D", "--", branch);
@@ -123,6 +134,7 @@ export async function removeWorkspace({ dir, repo, branch, mode }: WorkspaceTarg
     }
   }
   // Clones and detached leftovers are confined to the exact registered plugin directory.
+  await beforeRemoval();
   await fs.promises.rm(dir, { recursive: true, force: false });
 }
 

@@ -331,9 +331,14 @@ export function storageView(root, call, back) {
         (t) =>
           (!project || t.projectPath === project) &&
           (!age || Date.now() - t.updated >= Number(age) * day) &&
-          [t.title, t.projectPath, t.originId, t.id, ...t.blockers.map(describe)].some((x) =>
-            x?.toLowerCase().includes(term)
-          )
+          [
+            t.title,
+            t.projectPath,
+            t.originId,
+            t.id,
+            ...t.workers.flatMap((w) => [w.member, w.threadId]),
+            ...t.blockers.map(describe)
+          ].some((x) => x?.toLowerCase().includes(term))
       );
       tabs.replaceChildren();
       for (const [key, title] of [stateOptions[0], stateOptions[3], stateOptions[4]]) {
@@ -468,6 +473,8 @@ export function storageView(root, call, back) {
           "最近活动 " + new Date(t.updated).toLocaleString("zh-CN") + " · " + t.messages + " 条消息"
         )
       );
+      for (const worker of t.workers)
+        source.append(node("code", worker.member + " · " + (worker.threadId || "会话未登记")));
       article.append(source);
       const policy = inventory.policy[t.library];
       if (!t.archivedAt && policy) {
@@ -651,7 +658,13 @@ export function storageView(root, call, back) {
           "\n原会话：" +
           (plan.originId || "未登记")
       ),
-      node("p", "服务已断开，最近 5 分钟没有活动。已核验 " + plan.count + " 名成员。"),
+      node("p", "服务已断开，最近 5 分钟没有活动。已检查 " + plan.count + " 名成员。"),
+      ...(plan.unloaded.length
+        ? [
+            node("p", "检查宿主未加载下列会话，无法确认空闲。请先在原聊天核实任务已结束。", "warning"),
+            node("code", plan.unloaded.join("\n"))
+          ]
+        : []),
       node("p", "仅结束团队，不归档、不删除任何内容。", "blocked"),
       row(
         button("取消", drawStorage),

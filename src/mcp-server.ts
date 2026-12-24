@@ -346,6 +346,10 @@ export async function startSwarmMcpServer(
             break;
           }
           if (storageTools.some((tool) => tool.name === params.name)) {
+            if ((signal || plugin) && !caller.codexThreadId) {
+              send({ id, result: { isError: true, content: [{ type: "text", text: "存储管理需要宿主绑定当前聊天，请重新连接。" }] } });
+              break;
+            }
             const owner = JSON.stringify([caller.bridgeSessionId, caller.codexThreadId]);
             const result = await storageCall(storage, owner, params.name, params.arguments ?? {}, caller.codexThreadId);
             send({ id, result });

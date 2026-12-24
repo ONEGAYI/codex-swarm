@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Library } from "./storage-libraries.js";
 import type { Plan, Scope, StorageManager } from "./storage-manager.js";
-import { workspaceRisks } from "./storage-workspace.js";
 import type { CacheKind } from "./storage-cache.js";
 
 export type Target = { library: Library; id: string };
@@ -9,7 +8,7 @@ type Batch = {
   batchToken: string;
   expires: number;
   scope: Scope;
-  plans: (Plan & { library: Library; risks: { member: string; warnings: string[] }[] })[];
+  plans: (Plan & { library: Library })[];
   skipped: (Target & { status: "skipped"; reason: string })[];
 };
 export const message = (error: unknown) => (error instanceof Error ? error.message : "操作失败，请重新核验");
@@ -43,10 +42,7 @@ export class StorageBatch {
     for (const target of targets) {
       try {
         const plan = await this.get(target.library).plan(target.id, scope, cacheKind);
-        const risks = [];
-        for (const w of plan.workspaces)
-          risks.push({ member: w.instance, warnings: await workspaceRisks(w) });
-        plans.push({ ...plan, library: target.library, risks });
+        plans.push({ ...plan, library: target.library });
       } catch (e) {
         skipped.push({ ...target, status: "skipped", reason: message(e) });
       }
@@ -65,22 +61,14 @@ export class StorageBatch {
     const results: (Target & { status: string; reason?: string; removedBytes?: number })[] = [
       ...ticket.skipped
     ];
-    for (const { library, risks, ...plan } of ticket.plans) {
+    for (const { library, ...plan } of ticket.plans) {
       const target = { library, id: plan.id };
       let started = false;
       try {
         const manager = this.get(library);
-        const result = await manager.execute(
-          plan,
-          async (w) => {
-            const previous = risks.find((r) => r.member === w.instance);
-            if (!previous || (await workspaceRisks(w)).some((r) => !previous.warnings.includes(r)))
-              throw Error("工作空间风险已变化，请重新预览");
-          },
-          () => {
-            started = true;
-          }
-        );
+        const result = await manager.execute(plan, discard, () => {
+          started = true;
+        });
         results.push({ ...target, status: "ok", ...result });
       } catch (e) {
         results.push({ ...target, status: started ? "failed" : "skipped", reason: message(e) });

@@ -51,6 +51,7 @@ function cacheKind(dir: string, entries: fs.Dirent[]): CacheKind | undefined {
 // Never traverse a dependency junction, a symlink or a second filesystem.
 export async function inspectWorkspace(root: string, instance?: string) {
   const caches: CacheEntry[] = [];
+  let lastChange = 0;
   const device = fs.lstatSync(root).dev;
   let bytes = 0,
     files = 0;
@@ -64,6 +65,7 @@ export async function inspectWorkspace(root: string, instance?: string) {
     const st = fs.lstatSync(dir);
     if (!st.isDirectory() || st.isSymbolicLink()) throw Error("目录已变化，请重新扫描");
     if (st.dev !== device) throw Error("工作区包含独立挂载点，请人工核对");
+    lastChange = Math.max(lastChange, st.ctimeMs, st.mtimeMs);
     const entries = await fs.promises.readdir(dir, { withFileTypes: true });
     if (dir !== root && entries.some((e) => e.name.toLowerCase() === ".git")) {
       discover = false;
@@ -96,6 +98,7 @@ export async function inspectWorkspace(root: string, instance?: string) {
       } else if (entry.isFile()) {
         const info = fs.lstatSync(file, { throwIfNoEntry: false });
         if (!info?.isFile()) continue;
+        lastChange = Math.max(lastChange, info.ctimeMs, info.mtimeMs);
         bytes += info.size;
         files++;
         if (cache) {
@@ -107,7 +110,7 @@ export async function inspectWorkspace(root: string, instance?: string) {
     }
   }
   caches.sort((a, b) => a.dir.localeCompare(b.dir));
-  return { bytes, files, caches };
+  return { bytes, files, caches, lastChange };
 }
 
 export function assertCachePath(root: string, cache: CacheEntry) {

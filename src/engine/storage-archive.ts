@@ -43,7 +43,7 @@ export class ArchiveReview {
   constructor(
     private readonly db: SwarmStore,
     private readonly owned: ReadonlySet<string> | undefined,
-    private readonly readIdle: (thread: string) => Promise<unknown>
+    private readonly readIdle: (thread: string) => Promise<{ status: { type: string } }>
   ) {}
 
   async inspect(team: SwarmRecord, members: MemberRecord[], manualEnd = false) {
@@ -56,6 +56,7 @@ export class ArchiveReview {
     const eligibleSince = Math.max(updated, archived ? 0 : (changed ?? 0));
     const until = this.db.protectedUntil(id);
     const blockers: Blocker[] = [];
+    const unloaded: string[] = [];
     const general = (reason: string, suggestion: string) =>
       blockers.push({
         member: COORDINATOR_INSTANCE_ID,
@@ -104,7 +105,17 @@ export class ArchiveReview {
           }
           seen.add(threadId);
           try {
-            await this.readIdle(threadId);
+            const thread = await this.readIdle(threadId);
+            if (thread.status.type === "notLoaded") {
+              unloaded.push(threadId);
+              if (!manualEnd)
+                blockers.push({
+                  member: m.instanceId,
+                  threadId,
+                  reason: "检查宿主未加载会话，无法确认空闲",
+                  suggestion: "回原聊天核对是否仍在工作；确认失联后可从侧栏手动结束团队。"
+                });
+            }
           } catch (error) {
             blockers.push({
               member: m.instanceId,
@@ -129,7 +140,8 @@ export class ArchiveReview {
       archivedAt,
       suspected,
       blockers,
-      canArchive: !archived && !blockers.length
+      unloaded,
+      canArchive: !archived && !blockers.length && !unloaded.length
     };
   }
 }

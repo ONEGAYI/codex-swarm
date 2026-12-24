@@ -20,13 +20,18 @@ async function fixture() {
   const oldDb = path.join(root, "state-v3.sqlite");
   const old = new SwarmStore(oldDb),
     current = new SwarmStore(path.join(home, "state-v3.sqlite"));
-  const test = { busy: false, onRead: () => {}, requests: [] as string[] };
+  const test = { unloaded: false, busy: false, onRead: () => {}, requests: [] as string[] };
   const host = {
     async request(method: string, { threadId }: { threadId: string }) {
       test.requests.push(method);
       test.onRead();
       if (method !== "thread/read") throw Error("Unexpected host action");
-      return { thread: { id: threadId, status: { type: test.busy ? "active" : "idle" } } };
+      return {
+        thread: {
+          id: threadId,
+          status: { type: test.unloaded ? "notLoaded" : test.busy ? "active" : "idle" }
+        }
+      };
     }
   } as unknown as IAppServerClient;
   const listener = createServer((s) => s.end());
@@ -126,7 +131,9 @@ it("reads old teams without migrating on scan; recovery never removes resources,
   const dir = (p: string) => path.join(p, "clones", id, "dev-1");
   expect(fs.existsSync(dir(root))).toBe(true);
   const pending = await call("swarm_storage", { library: "legacy", id, scope: "workspace" });
-  await confirm(pending.token);
+  await expect(confirm(pending.token)).rejects.toThrow(/丢弃/);
+  expect(fs.existsSync(dir(root))).toBe(true);
+  await call("swarm_cleanup", { library: "legacy", token: pending.token, discardWorkspaces: true });
   expect(fs.existsSync(dir(root))).toBe(false);
   expect(fs.existsSync(dir(home))).toBe(true);
 });
@@ -406,4 +413,67 @@ it("blocks automation when two members claim the same conversation", async () =>
   expect(t.blockers).toContainEqual(
     expect.objectContaining({ threadId: "new-worker", reason: expect.stringContaining("重复") })
   );
+});
+
+it("requires an idle host observation to archive a disconnected active team", async () => {
+  const { id, current, test, lib, call } = await fixture();
+  current.setCoordinatorThread(id, "origin", "bridge", 1);
+  current.setSwarmBoardEndpoint(id, null, null);
+  test.unloaded = true;
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("ACTIVE");
+  const [result] = (await call("swarm_manage", { action: "archive", targets: [{ library: "current", id }] }))
+    .results;
+  expect(result.status).toBe("skipped");
+  expect(result.blockers).toContainEqual(
+    expect.objectContaining({
+      threadId: "new-worker",
+      reason: expect.stringContaining("未加载"),
+      suggestion: expect.any(String)
+    })
+  );
+});
+
+it("finds an archived team by worker thread or member even without blockers", async () => {
+  const { current, id, call } = await fixture();
+  finish(current, id, 1);
+  await call("swarm_manage", { action: "archive", targets: [{ library: "current", id }] });
+  for (const search of ["new-worker", "dev#1"]) {
+    const info = await call("swarm_manage", { action: "list", search, status: "ARCHIVED" });
+    expect(info.teams.map((t: any) => t.id)).toEqual([id]);
+    expect(info.teams[0].blockers).toEqual([]);
+  }
+});
+
+it("invalidates an already queued target after a protection toggle from a second writer", async () => {
+  const { current, old, oldDb, id, call, test, root } = await fixture();
+  finish(current, id, 1);
+  finish(old, id, 1);
+  const targets = [
+    { library: "current", id },
+    { library: "legacy", id }
+  ];
+  const plan = await call("swarm_storage", { scope: "workspace", targets });
+  test.onRead = () => {
+    test.onRead = () => {};
+    const writer = new SwarmStore(oldDb, { existingOnly: true });
+    try {
+      writer.protectStorage(id, -1);
+      writer.protectStorage(id, 0);
+    } finally {
+      writer.close();
+    }
+  };
+  const outcome = await call("swarm_cleanup", { batchToken: plan.batchToken, discardWorkspaces: true });
+  expect(outcome.results.map((r: any) => r.status)).toEqual(["ok", "skipped"]);
+  expect(fs.readFileSync(path.join(root, "clones", id, "dev-1", "changes"), "utf8")).toBe("dirty");
+});
+
+it("lets the operator inspect unloaded legacy threads without treating them as verified idle", async () => {
+  const { id, test, recover, old, stop } = await fixture();
+  test.unloaded = true;
+  await stop();
+  const review = await recover();
+  expect(review.unloaded).toEqual(["old-worker"]);
+  expect(old.getSwarm(id)?.status).toBe("ACTIVE");
 });

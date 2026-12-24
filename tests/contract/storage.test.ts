@@ -118,7 +118,7 @@ async function setup(mode: "branch" | "share" | "inherit" = "branch") {
   const service = new StorageManager(store, host as unknown as IAppServerClient, home, home);
   const preview = (scope: "workspace" | "history" | "all") => service.preview("chat", swarmId, scope);
   const apply = async (scope: "workspace" | "history" | "all") =>
-    service.confirm("chat", (await preview(scope)).token);
+    service.confirm("chat", (await preview(scope)).token, true);
   return { home, dir, repo, service, store, swarmId, deleted, host, preview, apply, file };
 }
 
@@ -140,7 +140,11 @@ for (const mode of ["branch", "share"] as const) {
     git(dir, "-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "work");
     const plan = await preview("workspace");
     fs.writeFileSync(path.join(dir, "a"), "after preview");
-    await service.confirm("chat", plan.token);
+    await expect(service.confirm("chat", plan.token, true)).rejects.toThrow(/变/);
+    expect(fs.existsSync(dir)).toBe(true);
+    const updated = await preview("workspace");
+    await expect(service.confirm("chat", updated.token)).rejects.toThrow(/丢弃/);
+    await service.confirm("chat", updated.token, true);
     expect(deleted).toEqual([]);
     expect(fs.existsSync(dir)).toBe(false);
     expect(fs.readFileSync(path.join(repo, "a"), "utf8")).toBe("original");
@@ -222,14 +226,14 @@ it("rechecks that no other team uses the directory or its descendants", async ()
     repoRoot: dir,
     coordinatorModel: "mock"
   });
-  await expect(service.confirm("chat", token)).rejects.toThrow(/其他团队/);
+  await expect(service.confirm("chat", token, true)).rejects.toThrow(/其他团队/);
   expect(fs.existsSync(dir)).toBe(true);
 });
 it("does not allow a workspace to disappear from full cleanup after being replaced", async () => {
   const { dir, preview, service } = await setup();
   const { token } = await preview("all");
   fs.renameSync(dir, dir + ".moved");
-  await expect(service.confirm("chat", token)).rejects.toThrow();
+  await expect(service.confirm("chat", token, true)).rejects.toThrow();
 });
 it("allows manual cleanup of a clone containing a stash", async () => {
   const { dir, preview } = await setup();
@@ -337,7 +341,7 @@ it("finds archived and missing origins from a different session, without attachi
     const plan = await service.preview("second", swarmId, "workspace");
     expect(plan).toMatchObject({ projectPath: repo, originId: "main" });
     await expect(service.confirm("third", plan.token)).rejects.toThrow();
-    await service.confirm("second", plan.token);
+    await service.confirm("second", plan.token, true);
     expect(fs.existsSync(dir)).toBe(false);
     db.exec("DELETE FROM threads WHERE id='main'");
     fs.renameSync(repo, repo + ".moved");
@@ -363,7 +367,7 @@ it("does not substitute the current repository if a former project path is missi
   expect(fs.existsSync(dir)).toBe(true);
   expect(deleted).toEqual(["worker", "template"]);
   const workspace = await service.preview("other-chat", swarmId, "workspace");
-  await service.confirm("other-chat", workspace.token);
+  await service.confirm("other-chat", workspace.token, true);
   expect(fs.existsSync(dir)).toBe(false);
   expect(store.getSwarm(swarmId)).toBeTruthy();
 });
@@ -576,4 +580,19 @@ it("keeps linked dependencies and non-Cargo target contents while pruning a loca
   expect(fs.readFileSync(path.join(dir, "node_modules", ".package-lock.json"), "utf8")).toBe("external");
   expect(fs.existsSync(path.join(dir, "target", "release"))).toBe(false);
   expect(fs.existsSync(path.join(dir, "target", "pnpm-store", "files", "item"))).toBe(true);
+});
+
+it("retains files created during the final workspace host read", async () => {
+  const { service, host, dir, swarmId: id } = await setup("share");
+  const batch = new StorageBatch(() => service);
+  await batch.preview("owner", [{ id, library: "current" }], "workspace");
+  const original = host.request;
+  let reads = 0;
+  host.request = async (method, params) => {
+    if (++reads === 2) fs.writeFileSync(path.join(dir, "last-minute"), "important");
+    return original(method, params);
+  };
+  const receipt = await batch.commit("owner", batch.pending("owner")!.batchToken, true);
+  expect(receipt.results[0]?.status).toBe("skipped");
+  expect(fs.readFileSync(path.join(dir, "last-minute"), "utf8")).toBe("important");
 });
