@@ -109,7 +109,7 @@ export class StorageLibraries {
   stop() {
     this.stopped = true;
     clearInterval(this.timer);
-    return this.running;
+    return Promise.all([this.running, this.batch.stop()]);
   }
 
   async scan() {

@@ -64,22 +64,86 @@ export function storageView(root, call, back) {
     return box;
   }
 
+  function drawProgress(p) {
+    const item = p.current;
+    const scope = p.scope === "cache" ? "清理构建缓存" : "清理 · " + scopes[p.scope];
+    const phase = { verifying: "复核清单", checking: "核对目标", deleting: "正在删除" };
+    const kinds = { cache: "缓存目录", workspace: "工作区", history: "子会话", board: "团队看板" };
+    const panel = node("section", "", "cleanup");
+    const meter = node("progress", "");
+    meter.setAttribute("aria-label", "已处理的清理项");
+    meter.max = p.total;
+    meter.value = p.total - p.remaining;
+    const detail = node("div", "", "currentTarget");
+    detail.append(
+      row(node("small", sourceName(p.team.library) + " · 团队 " + p.teamIndex + " / " + p.teamCount),
+        node("b", phase[p.stage])),
+      node("h3", p.team.title || p.team.id)
+    );
+    if (item) {
+      const parts = [item.instance, kinds[item.kind], item.bytes ? format(item.bytes) : ""].filter(Boolean);
+      detail.append(node("span", parts.join(" · ")));
+      if (item.kind !== "board") detail.append(node("code", item.name));
+    }
+    panel.append(
+      row(node("h2", scope), node("small", "共 " + p.total + " 项")),
+      row(node("div", "剩余 " + p.remaining + " 项", "total"),
+        node("span", "约 " + format(p.remainingBytes), "remainingSize")),
+      meter,
+      node("p", "已清理 " + p.completed + " 项 · " + format(p.removedBytes) +
+        "　跳过 " + p.skipped + "　失败 " + p.failed, "counts"),
+      detail,
+      node("p", "剩余量包含当前项，按清单大小统计。" +
+        (p.excludedTeams ? "预览时已排除 " + p.excludedTeams + " 个团队。" : ""), "hint")
+    );
+    storage.replaceChildren(panel);
+  }
+
+  // The destructive request is sent once. All subsequent calls, including a
+  // reopened panel's first request, are owner-scoped status reads.
+  async function followCleanup(progress) {
+    let last;
+    while (progress.stage !== "finished") {
+      const key = JSON.stringify(progress);
+      if (key !== last) {
+        drawProgress(progress);
+        last = key;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      const next = await call("swarm_storage", { progress: progress.id });
+      if (next.progress?.id !== progress.id) throw Error("清理进度已失效，请重新扫描。");
+      progress = next.progress;
+      set("stamp", time(Date.now()) + " 更新");
+    }
+    return progress;
+  }
+
   async function request(name = "swarm_storage", args = {}) {
     if (busy) return;
     busy = true;
     el("refresh").disabled = el("back").disabled = true;
     const deleting = name === "swarm_cleanup" && args.batchToken;
-    storage.replaceChildren(node("p", deleting ? "正在逐项核对并删除…" : "正在核对团队和会话…", "hint"));
+    let tracking = args.progress;
+    let completed = false;
+    storage.replaceChildren(node("p", deleting ? "正在提交清理清单…" : "正在核对团队和会话…", "hint"));
     root.host.scrollTop = 0;
     try {
-      const data = await call(name, args, 120000);
+      let data = await call(name, args, 120000);
+      if (data.progress) {
+        tracking = data.progress.id;
+        data = await followCleanup(data.progress);
+        completed = true;
+      } else if (args.progress) {
+        tracking = null;
+        data = await call("swarm_storage", {}, 120000);
+      }
       set("stamp", time(Date.now()) + " 更新");
       if (args.action === "verify_repair") return repairReview(data);
       if (args.scope === "recover") return recovery(data, args.library);
       if (args.scope) return drawPreview(data);
       if (data.teams) inventory = data;
       else {
-        if (data.results) receipt = report(data.results);
+        if (data.results) receipt = report(data.results, completed ? data : null);
         else if (data.repaired) {
           receipt = node(
             "div",
@@ -91,29 +155,49 @@ export function storageView(root, call, back) {
           receipt = node("div", "已结束失联团队，所有数据已保留。", "result");
           filter = "all";
         } else if (data.policy) receipt = node("div", "已更新自动归档策略。", "result");
+        if (completed) {
+          storage.replaceChildren(receipt, node("p", "清理已结束，正在重新统计存储占用…", "hint"));
+          root.host.scrollTop = 0;
+        }
         inventory = await call("swarm_storage", {}, 120000);
       }
       drawStorage();
       receipt = null;
     } catch (error) {
-      storage.replaceChildren(
-        node("h2", deleting ? "请核对删除结果" : "操作未完成"),
-        node("p", error.message, "warning"),
-        node("p", "请刷新核对当前状态，已完成的操作不会自动撤销。", "hint"),
-        button("重新扫描", () => request())
-      );
+      if (completed) {
+        storage.replaceChildren(receipt, node("p", "重新统计失败：" + error.message, "warning"));
+      } else if (tracking || deleting) {
+        storage.replaceChildren(
+          node("h2", "暂时无法读取清理进度"),
+          node("p", error.message, "warning"),
+          node("p", "后台可能仍在处理。重新查看只读取进度，不会再次删除。", "hint"),
+          button("重新查看进度", () => request("swarm_storage", { progress: tracking || "latest" }))
+        );
+      } else {
+        storage.replaceChildren(
+          node("h2", "操作未完成"),
+          node("p", error.message, "warning"),
+          node("p", "请刷新核对当前状态，已完成的操作不会自动撤销。", "hint")
+        );
+      }
+      storage.append(button("重新扫描", () => request()));
     } finally {
       busy = false;
       el("refresh").disabled = el("back").disabled = false;
     }
   }
 
-  function report(results) {
+  function report(results, progress) {
     const box = node("div", "", "result");
     const count = (status) => results.filter((r) => r.status === status).length;
-    box.append(
-      node("b", "成功 " + count("ok") + " · 跳过 " + count("skipped") + " · 失败 " + count("failed"))
-    );
+    const teamCounts = "成功 " + count("ok") + " · 跳过 " + count("skipped") + " · 失败 " + count("failed");
+    if (progress) {
+      box.append(
+        node("small", time(progress.finishedAt) + " 清理结束 · 团队：" + teamCounts),
+        node("p", "已清理 " + progress.completed + " 项 · 跳过 " + progress.skipped +
+          " 项 · 失败 " + progress.failed + " 项", "summary")
+      );
+    } else box.append(node("b", teamCounts));
     const bytes = results.reduce((sum, r) => sum + (r.removedBytes || 0), 0);
     const cleared = results.reduce((n, r) => n + (r.caches || 0), 0);
     if (cleared) box.append(node("p", "已清理 " + cleared + " 个缓存目录 · " + format(bytes)));
@@ -870,7 +954,9 @@ export function storageView(root, call, back) {
     const discard = checkbox("确认丢弃独立目录");
     const confirm = button(
       cacheOnly ? "确认清理缓存" : "确认删除",
-      () => request("swarm_cleanup", { batchToken: batch.batchToken, discardWorkspaces: discard.checked }),
+      () => request("swarm_cleanup", {
+        batchToken: batch.batchToken, discardWorkspaces: discard.checked, track: true
+      }),
       "action danger"
     );
     if (workspaces) {
@@ -902,6 +988,6 @@ export function storageView(root, call, back) {
   };
   return (hasBoard) => {
     el("back").hidden = !hasBoard;
-    request();
+    request("swarm_storage", { progress: "latest" });
   };
 }

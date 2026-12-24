@@ -13,6 +13,7 @@ const { chromium } = createRequire(import.meta.url)("@playwright/test");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-panel-test-"));
 const store = new SwarmStore(path.join(home, "state-v3.sqlite"));
 const historyTime = Date.now() - 3600000;
+let pauseRead;
 const storage = new StorageLibraries(
   store,
   {
@@ -21,6 +22,7 @@ const storage = new StorageLibraries(
       if (method === "thread/turns/list")
         return { data: [{ id: "finished-" + threadId, status: "completed", completedAt: when }] };
       assert.equal(method, "thread/read");
+      await pauseRead?.(threadId);
       return {
         thread: {
           id: threadId,
@@ -112,6 +114,8 @@ try {
   const errors = [];
   let showBoard = false;
   let previousService = false;
+  let submissions = 0;
+  let loseNextRead = false;
   page.on("pageerror", (e) => errors.push(e.message));
   await page.exposeFunction("rpc", async ({ name, arguments: args }) => {
     if (name === "swarm_board" && showBoard) return { structuredContent: {
@@ -125,8 +129,13 @@ try {
     }};
     if (name === "swarm_board") return { structuredContent: { empty: true } };
     if (name === "swarm_dashboard") return { structuredContent: { status: "EMPTY" } };
+    if (name === "swarm_cleanup" && args.batchToken) submissions++;
+    if (name === "swarm_storage" && args.progress && loseNextRead) {
+      loseNextRead = false;
+      return { isError: true, content: [{ type: "text", text: "临时连接中断" }] };
+    }
     const result = await storageCall(storage, owner, name, args);
-    if (previousService && name === "swarm_storage") {
+    if (previousService && name === "swarm_storage" && result.structuredContent?.teams) {
       for (const item of result.structuredContent.teams) {
         delete item.autoBlockers;
         delete item.canCleanCache;
@@ -277,8 +286,47 @@ try {
   await snap("cache-preview");
   assert.equal(await app.getByText("确认删除", { exact: true }).count(), 0);
   assert.equal(await app.getByText(/node_modules/).count(), 0);
-  await click("确认清理缓存");
+  const second = storage.batch.pending(owner).plans[1];
+  const gate = Promise.withResolvers();
+  let checks = 0;
+  pauseRead = async (id) => {
+    if (id === "thread-" + second.id && ++checks === 2) await gate.promise;
+  };
+  try {
+    await click("确认清理缓存");
+    await show("剩余 1 项");
+    await show("已清理 1 项");
+    await show("dev#1");
+    await show(second.title);
+    await show("585.9 KiB");
+    const bar = app.getByRole("progressbar");
+    assert.equal(await bar.getAttribute("value"), "1");
+    assert.equal(await bar.getAttribute("max"), "2");
+    assert.ok(fs.existsSync(second.caches[0].dir));
+    assert.equal(await app.getByRole("button", { name: "确认清理缓存" }).count(), 0);
+    await snap("cleanup-progress");
+    loseNextRead = true;
+    await show("临时连接中断");
+    await click("重新查看进度");
+    await show("剩余 1 项");
+    assert.equal(submissions, 1);
+    // Remount the iframe during a real pending operation. It may only observe it.
+    await page.evaluate(() => {
+      const frame = document.querySelector("iframe");
+      frame.srcdoc = frame.srcdoc;
+    });
+    await show("剩余 1 项");
+    await show(second.title);
+    assert.equal(submissions, 1);
+  } finally {
+    pauseRead = undefined;
+    gate.resolve();
+  }
   await show("已清理 2 个缓存目录");
+  await show("已清理 2 项 · 跳过 0 项 · 失败 0 项");
+  assert.equal(submissions, 1);
+  await show("全部 3");
+  await app.getByRole("searchbox").fill("编辑器");
   for (const id of ["alpha", "beta"]) {
     const dir = path.join(home, "clones", id, "dev-1");
     assert.ok(!fs.existsSync(path.join(dir, "target", "debug")));
@@ -346,10 +394,13 @@ try {
   assert.equal(await board.evaluate(el => el.clientHeight), 480);
   assert.ok(await board.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 2));
   await snap("inline-board");
-  await click("存储管理");
+  const position = await board.evaluate(el => el.scrollTop);
+  // Use the visible sticky button, without locator auto-scroll moving the feed.
+  const tab = await app.getByRole("button", { name: "存储管理", exact: true }).boundingBox();
+  await page.mouse.click(tab.x + tab.width / 2, tab.y + tab.height / 2);
   await show("全部 26");
   await click("‹ 看板");
-  assert.ok(await board.evaluate(el => el.scrollTop > 0));
+  assert.equal(await board.evaluate(el => el.scrollTop), position);
   previousService = true;
   await click("存储管理");
   await show("仍连接旧版服务");
@@ -357,10 +408,11 @@ try {
   assert.ok(await app.getByLabel("清理缓存", { exact: true }).first().isVisible());
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: packaged panel · verify, cancel, repair only, blockers, batch archive/restore, selective Rust cleanup, cancel, agent handoff and explicit delete"
+    "PASS: packaged panel · storage, archive/restore, tracked Rust cleanup, lost read, remount without resubmitting, agent handoff and explicit delete"
   );
 } finally {
   await browser?.close();
+  await storage.stop();
   storage.close();
   store.close();
   fs.rmSync(home, { recursive: true, force: true, maxRetries: 4 });

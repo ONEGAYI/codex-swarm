@@ -364,6 +364,34 @@ it("runs at startup and hourly, stops with the service and never deletes archive
   }
 });
 
+it("retires a finished receipt without leaking it or expiring a newer run", async () => {
+  const { id, current, old, call } = await fixture();
+  finish(current, id, 1);
+  finish(old, id, 1);
+  const run = async (library: string) => {
+    const { batchToken } = await call("swarm_storage", { targets: [{ library, id }], scope: "workspace" });
+    const { progress } = await call("swarm_cleanup", { batchToken, discardWorkspaces: true, track: true });
+    await vi.waitFor(async () => {
+      const { progress: receipt } = await call("swarm_storage", { progress: progress.id });
+      expect(receipt.stage).toBe("finished");
+    });
+    return progress.id;
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const first = await run("current");
+    await vi.advanceTimersByTimeAsync(10000);
+    const second = await run("legacy");
+    await expect(call("swarm_storage", { progress: first })).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(590000);
+    expect((await call("swarm_storage", { progress: "latest" })).progress.id).toBe(second);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect((await call("swarm_storage", { progress: "latest" })).progress).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("re-reads the activity clock for every candidate after a slow host check", async () => {
   const { id, lib, current, root, test } = await fixture();
   current.setCoordinatorThread(id, "origin", "bridge", 100);

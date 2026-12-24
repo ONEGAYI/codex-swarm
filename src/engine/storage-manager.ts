@@ -25,6 +25,13 @@ import {
 
 export const scopes = ["workspace", "history", "all", "cache"] as const;
 export type Scope = (typeof scopes)[number];
+export type CleanupItem = {
+  kind: Exclude<Scope, "all"> | "board";
+  name: string;
+  instance?: string;
+  bytes: number;
+};
+type ReportItem = (stage: "checking" | "removed", item: CleanupItem) => void;
 type ThreadTarget = { id: string; file: string; bytes: number; modified: number; parent: string | null };
 export type Plan = {
   id: string;
@@ -620,10 +627,12 @@ export class StorageManager {
     return { root, thread: worker.threadId };
   }
 
-  private async clearCaches(plan: Plan, onWrite?: () => void) {
+  private async clearCaches(plan: Plan, onWrite?: () => void, report?: ReportItem) {
     // Only server-discovered directories, never a workspace or thread removal.
     let removedBytes = 0;
     for (const entry of plan.caches) {
+      const item: CleanupItem = { kind: "cache", name: entry.dir, instance: entry.instance, bytes: entry.bytes };
+      report?.("checking", item);
       const owner = this.cacheOwner(plan, entry);
       if (owner.thread) await this.readIdle(owner.thread);
       // An earlier directory or host round trip may have taken seconds. Recheck
@@ -643,11 +652,12 @@ export class StorageManager {
       onWrite?.();
       await fs.promises.rm(entry.dir, { recursive: true, force: false });
       removedBytes += entry.bytes;
+      report?.("removed", item);
     }
     return { removedBytes, workspaces: 0, threads: 0, caches: plan.caches.length, boardRemoved: false };
   }
 
-  async execute(plan: Plan, discardWorkspaces: boolean, onWrite?: () => void) {
+  async execute(plan: Plan, discardWorkspaces: boolean, onWrite?: () => void, report?: ReportItem) {
     const { id, scope } = plan;
     if (this.busy.has(id)) throw Error("正在清理该团队");
     this.busy.add(id);
@@ -656,9 +666,11 @@ export class StorageManager {
       if (plan.workspaces.length && !discardWorkspaces) throw Error("请单独确认丢弃独立目录内的全部成果");
       const freshPlan = await this.plan(id, scope, plan.cacheKind);
       if (!isDeepStrictEqual(plan, freshPlan)) throw Error("预览后目标已变，请重新检查");
-      if (scope === "cache") return await this.clearCaches(freshPlan, onWrite);
+      if (scope === "cache") return await this.clearCaches(freshPlan, onWrite, report);
       for (const item of freshPlan.workspaces) {
         const { bytes, files, instance, identity, lastChange, threadId, ...target } = item;
+        const step: CleanupItem = { kind: "workspace", name: target.dir, instance, bytes };
+        report?.("checking", step);
         const validate = () => {
           const { team, workers } = this.unchanged(plan);
           const worker = workers.find((w) => w.instanceId === instance);
@@ -685,8 +697,11 @@ export class StorageManager {
           onWrite?.();
         });
         removedBytes += bytes;
+        report?.("removed", step);
       }
       for (const item of plan.threads) {
+        const step: CleanupItem = { kind: "history", name: item.id, bytes: item.bytes };
+        report?.("checking", step);
         const fresh = await this.thread(item.id, !item.parent, new Set(plan.threads.map((t) => t.id)));
         if (!isDeepStrictEqual(fresh, item)) throw Error("会话已变更，请刷新");
         this.unchanged(plan);
@@ -696,11 +711,15 @@ export class StorageManager {
         if (fs.existsSync(item.file)) throw Error("会话文件仍存在，停止清理");
         writer.forgetDeletedThread(id, item.id);
         removedBytes += item.bytes;
+        report?.("removed", step);
       }
       if (scope === "all") {
+        const step: CleanupItem = { kind: "board", name: plan.title || id, bytes: 0 };
+        report?.("checking", step);
         this.unchanged(plan);
         onWrite?.();
         this.writable().deleteSwarm(id);
+        report?.("removed", step);
       }
       return {
         removedBytes,
