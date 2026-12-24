@@ -17,8 +17,24 @@
     --red: #ff989c;
   }
 }
+#current-team,
+#management {
+  max-height: var(--panel-height, 480px);
+  overflow: auto;
+  scroll-padding-top: var(--head);
+}
 #management {
   display: block;
+  scroll-padding-top: 56px;
+}
+:root:not([data-inline]) :is(#management, #current-team) {
+  height: var(--panel-height, 480px);
+}
+#current-team #board:not([hidden]) {
+  min-height: calc(var(--panel-height, 480px) - var(--head) - 34px);
+}
+body:has(dialog[open]) #current-team {
+  overflow: hidden;
 }
 #current-team .switcher select,
 #current-team .switcher svg {

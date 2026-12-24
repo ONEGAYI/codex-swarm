@@ -172,6 +172,46 @@ function finish(db: SwarmStore, id: string, when: number) {
   for (const m of db.listMembers(id)) db.updateMemberRuntime(id, m.instanceId, { runState: "stopped" }, when);
   db.setSwarmStatus(id, "COMPLETED", when);
 }
+it("lets the user archive historical working and waiting records without repairing or rewriting them", async () => {
+  const { id, current, call, lib } = await fixture();
+  current.updateMemberRuntime(id, "coordinator#1", { runState: "working" }, 2);
+  current.updateMemberRuntime(id, "dev#1", { runState: "waiting" }, 2);
+  current.setSwarmStatus(id, "COMPLETED", 3);
+  const before = current.listMembers(id);
+  const [team] = (await call("swarm_manage", { action: "list", library: "current" })).teams;
+  expect(team).toMatchObject({ locked: "", blockers: [], canArchive: true, repairCandidate: true });
+  expect((await call("swarm_manage", { action: "list", library: "current", blockedOnly: true })).matched).toBe(0);
+  await lib.sweep();
+  expect(current.getSwarm(id)?.status).toBe("ARCHIVED");
+  expect(current.listMembers(id)).toEqual(before);
+});
+
+it("separates automatic diagnostics from manual batch archive on legacy teams without a chat ID", async () => {
+  const { id, current, old, root, call, stop, test, lib } = await fixture();
+  finish(current, id, Date.now());
+  await stop();
+  test.unloaded = true;
+  old.updateMemberRuntime(id, "dev#1", { runState: "working" }, 2);
+  lib.setPolicy("legacy", 7);
+  await lib.sweep();
+  expect(old.getSwarm(id)?.status).toBe("ACTIVE");
+  const [team] = (await call("swarm_manage", { action: "list", library: "legacy" })).teams;
+  expect(team).toMatchObject({ canArchive: true, blockers: [], suspected: true });
+  expect(team.autoBlockers).toEqual(expect.arrayContaining([
+    expect.objectContaining({ member: "coordinator#1", threadId: null, suggestion: expect.any(String) }),
+    expect.objectContaining({ member: "dev#1", threadId: "old-worker", reason: expect.stringContaining("未加载") })
+  ]));
+  const archive = () => call("swarm_manage", {action: "archive", targets: [{id, library:"legacy"}, {id, library:"current"}]});
+  test.unloaded = false;
+  test.busy = true;
+  expect((await archive()).results.map((r: any) => r.status)).toEqual(["skipped", "ok"]);
+  test.busy = false;
+  test.unloaded = true;
+  expect((await archive()).results[0].status).toBe("ok");
+  expect(old.getSwarm(id)?.status).toBe("ARCHIVED");
+  expect(fs.readFileSync(path.join(root, "clones", id, "dev-1", "changes"), "utf8")).toBe("dirty");
+  expect(old.listWorkerThreadIdsForCleanup(id)).toEqual(["old-worker"]);
+});
 it("archives only eligible teams, keeps every resource and restores without immediately re-archiving", async () => {
   const { home, id, lib, current, old, call, test } = await fixture();
   const now = Date.now();
@@ -366,7 +406,7 @@ it("can archive without deleting or even reading a dirty workspace; reports part
     status: "skipped",
     blockers: expect.arrayContaining([
       expect.objectContaining({
-        reason: expect.stringContaining("原会话 ID"),
+        reason: expect.stringContaining("看板"),
         suggestion: expect.any(String)
       })
     ])
@@ -415,23 +455,24 @@ it("blocks automation when two members claim the same conversation", async () =>
   );
 });
 
-it("requires an idle host observation to archive a disconnected active team", async () => {
+it("requires an idle host observation only for automatic archive of disconnected teams", async () => {
   const { id, current, test, lib, call } = await fixture();
   current.setCoordinatorThread(id, "origin", "bridge", 1);
   current.setSwarmBoardEndpoint(id, null, null);
   test.unloaded = true;
   await lib.sweep();
   expect(current.getSwarm(id)?.status).toBe("ACTIVE");
-  const [result] = (await call("swarm_manage", { action: "archive", targets: [{ library: "current", id }] }))
-    .results;
-  expect(result.status).toBe("skipped");
-  expect(result.blockers).toContainEqual(
+  const [team] = (await call("swarm_manage", { action: "list", library: "current" })).teams;
+  expect(team.autoBlockers).toContainEqual(
     expect.objectContaining({
       threadId: "new-worker",
       reason: expect.stringContaining("未加载"),
       suggestion: expect.any(String)
     })
   );
+  const [result] = (await call("swarm_manage", { action: "archive", targets: [{ library: "current", id }] }))
+    .results;
+  expect(result.status).toBe("ok");
 });
 
 it("finds an archived team by worker thread or member even without blockers", async () => {

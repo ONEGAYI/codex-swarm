@@ -20,12 +20,18 @@ export const dashboard = {
     "openai/ui": { entrypoints: [{ type: "thread" }] }
   }
 };
+// A leased server may outlive its installation directory during a plugin upgrade.
+// Keep this process's own HTML, even if its first panel opens after replacement.
+const panelPath = new URL("../ui/static/swarm-app.html", import.meta.url);
+const packagedPanel = import.meta.url.endsWith(".ts")
+  ? null
+  : fs.existsSync(panelPath) ? fs.readFileSync(panelPath, "utf8") : undefined;
 export async function readPanel() {
-  if (import.meta.url.endsWith(".ts")) {
+  if (packagedPanel === null) {
     const { bundlePanel } = await import("../ui/panel-bundle.js");
     return bundlePanel();
   }
-  return fs.readFileSync(new URL("../ui/static/swarm-app.html", import.meta.url), "utf8");
+  return packagedPanel ?? fs.readFileSync(panelPath, "utf8");
 }
 
 // Read snapshots directly: opening or refreshing the panel is not a heartbeat

@@ -150,7 +150,7 @@ for (const mode of ["branch", "share"] as const) {
     expect(fs.readFileSync(path.join(repo, "a"), "utf8")).toBe("original");
   });
 }
-it("locks ACTIVE, including idle teams, and rechecks before deletion", async () => {
+it("locks ACTIVE and unfinished turns, not old member labels, and rechecks before deletion", async () => {
   const { preview, service, swarmId, store, deleted } = await setup();
   const { token } = await preview("history");
   store.setSwarmStatus(swarmId, "ACTIVE");
@@ -158,6 +158,8 @@ it("locks ACTIVE, including idle teams, and rechecks before deletion", async () 
   await expect(preview("all")).rejects.toThrow();
   store.setSwarmStatus(swarmId, "COMPLETED");
   store.updateMemberRuntime(swarmId, "dev#1", { runState: "waiting" });
+  expect((await preview("workspace")).workspaces).toHaveLength(1);
+  store.updateMemberRuntime(swarmId, "dev#1", { activeTurnId: "turn-in-flight" });
   await expect(preview("workspace")).rejects.toThrow();
   expect(deleted).toEqual([]);
 });
@@ -597,7 +599,7 @@ it("retains files created during the final workspace host read", async () => {
   expect(fs.readFileSync(path.join(dir, "last-minute"), "utf8")).toBe("important");
 });
 
-it("keeps a locked completed team's cache candidates out of the actionable manifest", async () => {
+it("a historical coordinator label does not require repair before cache preview", async () => {
   const { dir, service, swarmId: id, store, deleted } = await setup();
   const { artifact } = cacheFixture(dir);
   // Reproduce a historical record in which a wait overwrote the terminal member state.
@@ -606,17 +608,44 @@ it("keeps a locked completed team's cache candidates out of the actionable manif
   store.setSwarmStatus(id, "COMPLETED");
   const batch = new StorageBatch(() => service);
   const result = await batch.preview("operator", [{ library: "current", id }], "cache", "rust");
-  expect(result.plans).toEqual([]);
-  expect(batch.pending("operator")).toBeUndefined();
-  expect(result.skipped[0]).toMatchObject({
-    reason: expect.stringContaining("coordinator#1"),
-    observed: {
-      originId: "main",
-      bytes: 6,
-      caches: [{ kind: "rust", instance: "dev#1" }]
-    }
+  expect(result.plans[0]).toMatchObject({ originId: "main", bytes: 6, caches: [{ kind: "rust", instance: "dev#1" }] });
+  expect(result.skipped).toEqual([]);
+  store.updateMemberRuntime(id, "dev#1", { activeTurnId: "turn-in-flight" });
+  const locked = await batch.preview("operator", [{ library: "current", id }], "cache", "rust");
+  expect(locked.skipped[0]).toMatchObject({
+    reason: expect.stringContaining("dev#1"),
+    observed: { originId: "main", bytes: 6, caches: [{ kind: "rust", instance: "dev#1" }] }
   });
+  expect(batch.pending("operator")).toBeUndefined();
   expect(fs.existsSync(artifact)).toBe(true);
   expect(deleted).toEqual([]);
   expect(store.getMemberByInstanceId(id, "coordinator#1")?.runState).toBe("working");
+});
+
+it("cleans only cache on a disconnected registration, rechecking ownership without ending it", async () => {
+  const { home, dir, store, swarmId: id, deleted } = await setup();
+  const { artifact } = cacheFixture(dir);
+  const owned = new Set<string>();
+  const host = {
+    request: async (_: string, { threadId }: { threadId: string }) =>
+      ({ thread: { id: threadId, status: { type: "notLoaded" } } })
+  } as unknown as IAppServerClient;
+  const service = new StorageManager(store, host, home, home, { owned });
+  store.setSwarmBoardEndpoint(id, null, null);
+  store.setSwarmStatus(id, "ACTIVE", 1);
+  for (const member of store.listMembers(id))
+    store.updateMemberRuntime(id, member.instanceId, { runState: "working" }, 2);
+  expect((await service.scan()).teams[0]).toMatchObject({ canCleanCache: true, canArchive: true });
+  const preview = () => service.preview("operator", id, "cache", "rust");
+  const first = await preview();
+  owned.add(id);
+  await expect(service.confirm("operator", first.token)).rejects.toThrow();
+  expect(fs.existsSync(artifact)).toBe(true);
+  owned.clear();
+  await expect(service.plan(id, "all")).rejects.toThrow();
+  await service.confirm("operator", (await preview()).token);
+  expect(store.getSwarm(id)?.status).toBe("ACTIVE");
+  expect(fs.existsSync(artifact)).toBe(false);
+  expect(fs.existsSync(dir)).toBe(true);
+  expect(deleted).toEqual([]);
 });

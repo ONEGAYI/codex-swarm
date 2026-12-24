@@ -106,7 +106,10 @@ export const manageTool = {
       days: { type: "integer", enum: [...new Set([...retention, ...ARCHIVE_DAYS])] },
       search: { type: "string", description: "团队名、项目路径、团队或会话 ID、阻塞成员" },
       status: { type: "string", enum: statuses },
-      blockedOnly: { type: "boolean" },
+      blockedOnly: {
+        type: "boolean",
+        description: "包括仅限制自动归档的 autoBlockers。手动归档看 canArchive，缓存清理看 canCleanCache。"
+      },
       minIdleDays: { type: "integer", minimum: 0 },
       offset: { type: "integer", minimum: 0 },
       limit: { type: "integer", minimum: 1, maximum: 100 }
@@ -136,7 +139,7 @@ export async function manage(storage: StorageLibraries, owner: string, args: unk
       (t) =>
         (!input.library || t.library === input.library) &&
         (!input.status || t.status === input.status) &&
-        (!input.blockedOnly || t.blockers.length) &&
+        (!input.blockedOnly || t.blockers.length || t.autoBlockers.length) &&
         now - t.updated >= (input.minIdleDays ?? 0) * DAY &&
         (!term ||
           [
@@ -145,7 +148,7 @@ export async function manage(storage: StorageLibraries, owner: string, args: unk
             t.projectPath,
             t.originId,
             ...t.workers.flatMap((w) => [w.member, w.threadId]),
-            ...t.blockers.flatMap((b) => [b.threadId, b.member])
+            ...[...t.blockers, ...t.autoBlockers].flatMap((b) => [b.threadId, b.member])
           ].some((v) => v?.toLowerCase().includes(term)))
     );
     const start = input.offset ?? 0,

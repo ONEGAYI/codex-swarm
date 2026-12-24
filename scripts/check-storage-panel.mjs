@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { SwarmStore } from "../dist/store/swarm-store.js";
 import { StorageLibraries } from "../dist/engine/storage-libraries.js";
 import { storageCall } from "../dist/mcp/storage.js";
@@ -109,21 +110,44 @@ try {
   const page = await browser.newPage({ viewport: { width: 380, height: 900 } });
   page.setDefaultTimeout(6000);
   const errors = [];
+  let showBoard = false;
+  let previousService = false;
   page.on("pageerror", (e) => errors.push(e.message));
   await page.exposeFunction("rpc", async ({ name, arguments: args }) => {
+    if (name === "swarm_board" && showBoard) return { structuredContent: {
+      id: "demo",
+      snapshot: {
+        status: { title: "长讨论", members: [], head_seq: 30 }, swarmStatus: "COMPLETED", readOnly: true,
+        recentMessages: Array.from({ length: 30 }, (_, i) => ({
+          agent: "dev", seq: i + 1, text: "讨论消息 " + (i + 1), kind: "message", channel: "main"
+        }))
+      }
+    }};
     if (name === "swarm_board") return { structuredContent: { empty: true } };
     if (name === "swarm_dashboard") return { structuredContent: { status: "EMPTY" } };
-    return storageCall(storage, owner, name, args);
+    const result = await storageCall(storage, owner, name, args);
+    if (previousService && name === "swarm_storage") {
+      for (const item of result.structuredContent.teams) {
+        delete item.autoBlockers;
+        delete item.canCleanCache;
+      }
+    }
+    return result;
   });
   await page.setContent(
     "<style>body{margin:0}iframe{border:0;width:100vw;height:100vh}</style><iframe></iframe>"
   );
   await page.evaluate(
     (html) => {
+      window.heights = [];
       window.addEventListener("message", async (e) => {
         const { id, method, params } = e.data;
+        if (method === "ui/notifications/size-changed") {
+          window.heights.push(params.height);
+          document.querySelector("iframe").style.height = params.height + "px";
+        }
         if (!id) return;
-        const result = method === "tools/call" ? await window.rpc(params) : {};
+        const result = method === "tools/call" ? await window.rpc(params) : { hostContext: { displayMode: "inline" } };
         e.source.postMessage({ jsonrpc: "2.0", id, result }, "*");
       });
       document.querySelector("iframe").srcdoc = html;
@@ -133,14 +157,59 @@ try {
   const app = page.frameLocator("iframe");
   const snap = async (name) => {
     if (process.env.SWARM_TEST_SHOTS)
-      await page.screenshot({ path: path.join(process.env.SWARM_TEST_SHOTS, name + ".jpg"), quality: 70 });
+      await page.locator("iframe").screenshot({ path: path.join(process.env.SWARM_TEST_SHOTS, name + ".jpg"), quality: 76 });
   };
   const click = (title) => app.getByRole("button", { name: title, exact: true }).click();
   const show = (title) => app.getByText(title, { exact: false }).first().waitFor();
   const all = () => app.getByRole("checkbox", { name: "全选当前结果" }).check();
   await show("编辑器 · 渲染性能");
+  // Simulate a package replacement after the MCP server starts but before its first resources/read.
+  const entry = path.join(home, "mcp", "panel.mjs");
+  const asset = path.join(home, "ui", "static", "swarm-app.html");
+  fs.mkdirSync(path.dirname(entry), { recursive: true });
+  fs.mkdirSync(path.dirname(asset), { recursive: true });
+  fs.copyFileSync(new URL("../dist/mcp/panel.js", import.meta.url), entry);
+  fs.writeFileSync(asset, "original panel");
+  const running = await import(pathToFileURL(entry).href);
+  fs.unlinkSync(asset);
+  const loaded = await running.readPanel().catch(e => e.code);
+  const context = async (params) => {
+    await page.evaluate((params) => {
+      const frame = document.querySelector("iframe");
+      if (params.containerDimensions?.height) frame.style.height = params.containerDimensions.height + "px";
+      frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params }, "*");
+    }, params);
+  };
+  const view = app.locator("#management");
+  const height = () => view.evaluate(el => el.clientHeight);
+  const inline = await height();
+  console.log({ inline, loaded });
+  assert.equal(inline, 480);
+  assert.equal(loaded, "original panel");
+  assert.equal(await view.evaluate(el => el.scrollHeight > el.clientHeight), true);
+  await page.waitForFunction(() => window.heights.at(-1) === 480);
+  assert.ok(await page.evaluate(() => window.heights.every(h => h <= 480 && h > 0)));
+  await view.evaluate(el => el.scrollTop = 260);
+  assert.equal(await app.locator("#management header").evaluate(el => el.getBoundingClientRect().top), 0);
+  await context({ containerDimensions: { maxHeight: 340 } });
+  await page.waitForFunction(() => window.heights.at(-1) === 340);
+  assert.equal(await height(), 340);
+  await context({ displayMode: "fullscreen", containerDimensions: { height: 900 } });
+  await page.waitForFunction(() => document.querySelector("iframe").contentDocument.getElementById("management").clientHeight === 900);
+  assert.equal(await height(), 900);
+  await context({ displayMode: "inline", containerDimensions: { maxHeight: 1200 } });
+  await page.waitForFunction(() => window.heights.at(-1) === 480);
+  assert.equal(await height(), 480);
+  await view.evaluate(el => el.scrollTop = 0);
+  await snap("inline");
+  const stale = app.locator("article").filter({ hasText: "编辑器 · 渲染性能" });
+  assert.equal(await stale.locator(".issues").count(), 0);
+  assert.ok(await stale.getByRole("button", { name: "归档", exact: true }).isVisible());
+  assert.ok(await stale.getByLabel("清理缓存", { exact: true }).isVisible());
+  await app.getByLabel("按团队状态筛选").selectOption("repair");
   await click("核验历史状态");
   await show("确认修复");
+  assert.equal(await view.evaluate(el => el.scrollTop), 0);
   await snap("repair-review");
   await click("取消");
   assert.equal(store.getMemberByInstanceId("beta", "coordinator#1").runState, "working");
@@ -150,7 +219,9 @@ try {
   assert.equal(store.getMemberByInstanceId("beta", "coordinator#1").runState, "stopped");
   assert.equal(store.getSwarm("beta").status, "COMPLETED");
   assert.ok(fs.existsSync(path.join(home, "clones", "beta", "dev-1", "target", "debug", "output")));
+  await context({ displayMode: "panel", containerDimensions: { height: 900 } });
   await snap("inventory");
+  assert.equal(await height(), 900);
   await click("查看团队 ›");
   assert.equal(await app.getByLabel("按团队状态筛选").inputValue(), "cache");
   assert.equal(await app.locator("article").count(), 2);
@@ -161,8 +232,8 @@ try {
   await click("取消");
   await show("编辑器 · 渲染性能");
   await click("需要处理 1");
-  await app.locator(".issues").getByText("thread-active", { exact: false }).first().waitFor();
-  await show("等待回合结束");
+  await show("最近 5 分钟");
+  assert.equal(await app.getByText("成员正在工作", { exact: false }).count(), 0);
   await page.setViewportSize({ width: 320, height: 880 });
   await snap("blocked");
   assert.equal(await app.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
@@ -198,8 +269,11 @@ try {
   await click("刷新存储");
   await show("编辑器 · 粘贴预览");
   await all();
+  await context({ displayMode: "inline", containerDimensions: { maxHeight: 480 } });
   await app.getByLabel("批量清理缓存").selectOption("rust");
   await show("构建缓存清理预览");
+  assert.equal(await height(), 480);
+  assert.equal(await view.evaluate(el => el.scrollTop), 0);
   await snap("cache-preview");
   assert.equal(await app.getByText("确认删除", { exact: true }).count(), 0);
   assert.equal(await app.getByText(/node_modules/).count(), 0);
@@ -233,6 +307,54 @@ try {
   assert.ok(!fs.existsSync(path.join(home, "clones", "alpha", "dev-1")));
   assert.equal(fs.readFileSync(path.join(home, "clones", "beta", "dev-1", "result"), "utf8"), "keep");
   assert.equal(store.getSwarm("active").status, "ACTIVE");
+  // A long list should not resize the outer chat or conceal the first row.
+  for (let i = 0; i < 23; i++) {
+    const swarmId = "history-" + i;
+    store.createSwarm({ swarmId, title: "历史团队 " + i, coordinatorModel: "offline", cwd: home, repoRoot: home, nowMs: historyTime });
+    store.setSwarmBoardEndpoint(swarmId, null, null);
+    if (i) store.setSwarmStatus(swarmId, "COMPLETED", historyTime);
+  }
+  await page.setViewportSize({ width: 740, height: 900 });
+  await click("刷新存储");
+  await app.getByRole("searchbox").fill("");
+  await show("全部 26");
+  const detached = app.locator("article").filter({ hasText: "历史团队 0" });
+  assert.equal(await detached.locator(".issues").count(), 0);
+  assert.equal(await detached.getByRole("button", { name: "归档", exact: true }).count(), 1);
+  assert.equal(await height(), 480);
+  assert.equal(await view.evaluate(el => el.ownerDocument.body.scrollHeight), 480);
+  await view.evaluate(el => {
+    const toolbar = el.shadowRoot.querySelector(".toolbar");
+    el.scrollTop = toolbar.offsetTop - 54;
+  });
+  assert.ok(await view.evaluate(el => {
+    const first = el.shadowRoot.querySelector("article");
+    return first.getBoundingClientRect().top >= el.shadowRoot.querySelector(".batch").getBoundingClientRect().bottom;
+  }));
+  await snap("inline-list");
+  await view.evaluate(el => el.scrollTop = el.scrollHeight);
+  assert.ok(await view.evaluate(el => el.scrollTop > 2000));
+  assert.equal(await height(), 480);
+  showBoard = true;
+  await page.evaluate(() => {
+    const frame = document.querySelector("iframe");
+    frame.srcdoc = frame.srcdoc;
+  });
+  await app.locator("#tab-board").click();
+  await app.locator("#msg-30").waitFor();
+  const board = app.locator("#current-team");
+  assert.equal(await board.evaluate(el => el.clientHeight), 480);
+  assert.ok(await board.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 2));
+  await snap("inline-board");
+  await click("存储管理");
+  await show("全部 26");
+  await click("‹ 看板");
+  assert.ok(await board.evaluate(el => el.scrollTop > 0));
+  previousService = true;
+  await click("存储管理");
+  await show("仍连接旧版服务");
+  await show("全部 26");
+  assert.ok(await app.getByLabel("清理缓存", { exact: true }).first().isVisible());
   assert.deepEqual(errors, []);
   console.log(
     "PASS: packaged panel · verify, cancel, repair only, blockers, batch archive/restore, selective Rust cleanup, cancel, agent handoff and explicit delete"

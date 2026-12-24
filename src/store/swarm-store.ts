@@ -722,7 +722,8 @@ export class SwarmStore {
     this.tx(()=>{
       const team=this.requireSwarm(id);
       const members=this.listMembers(id);
-      if(team.status!=="ACTIVE" || members.some(m=>m.activeTurnId || (m.role==="worker" && m.runState==="working")) ||
+      this.assertNotProtected(id);
+      if(team.status!=="ACTIVE" || members.some(m=>m.activeTurnId) ||
         JSON.stringify([team,members])!==snapshot)throw Error("团队状态已变化，请重新核验");
       const now=Date.now();
       this.db.prepare("UPDATE members SET run_state='stopped',updated_at_ms=? WHERE swarm_id=? AND phase!='KILLED'").run(now,id);

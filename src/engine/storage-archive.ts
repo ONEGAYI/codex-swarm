@@ -16,22 +16,17 @@ export function lastActivity(team: SwarmRecord, members: MemberRecord[]) {
   return Math.max(team.updatedAtMs, ...members.map((m) => m.updatedAtMs));
 }
 
-export function memberBlocks(members: MemberRecord[], active: boolean): Blocker[] {
+// runState is the last value written to the board, not a live host observation.
+// Old waits can even write it after the team has finished.
+export function memberBlocks(members: MemberRecord[]): Blocker[] {
   const blocks: Blocker[] = [];
   for (const m of members) {
-    const busy = active
-      ? m.role === "worker" && m.runState === "working"
-      : !["stopped", "killed"].includes(m.runState);
-    if (m.activeTurnId || busy)
+    if (m.activeTurnId)
       blocks.push({
         member: m.instanceId,
         threadId: m.threadId,
-        reason: m.activeTurnId
-          ? "仍有活动回合 " + m.activeTurnId
-          : m.runState === "working"
-            ? "成员正在工作"
-            : "成员仍在等待",
-        suggestion: "回到原会话查看该成员，等待回合结束并正常结束团队。"
+        reason: "有未结束的回合记录：" + m.activeTurnId,
+        suggestion: "在原会话核对该回合，结束后刷新。"
       });
   }
   return blocks;
@@ -46,7 +41,7 @@ export class ArchiveReview {
     private readonly readIdle: (thread: string) => Promise<{ status: { type: string } }>
   ) {}
 
-  async inspect(team: SwarmRecord, members: MemberRecord[], manualEnd = false) {
+  async inspect(team: SwarmRecord, members: MemberRecord[]) {
     const id = team.swarmId;
     const active = team.status === "ACTIVE";
     const archived = team.status === "ARCHIVED";
@@ -56,6 +51,7 @@ export class ArchiveReview {
     const eligibleSince = Math.max(updated, archived ? 0 : (changed ?? 0));
     const until = this.db.protectedUntil(id);
     const blockers: Blocker[] = [];
+    const autoBlockers: Blocker[] = [];
     const unloaded: string[] = [];
     const general = (reason: string, suggestion: string) =>
       blockers.push({
@@ -69,17 +65,20 @@ export class ArchiveReview {
         until === -1 ? "永久保留" : "保留至 " + new Date(until).toLocaleDateString("zh-CN"),
         "保留保护，或经用户确认后解除保护。"
       );
-    if (!archived) blockers.push(...memberBlocks(members, active));
+    if (!archived) blockers.push(...memberBlocks(members));
     let suspected = false;
     if (active) {
       const service = await disconnectBlock(team, members, !!this.owned?.has(id));
       suspected = !service && blockers.length === 0;
       if (service) general(service.reason, service.suggestion);
-      // Explicit recovery of a legacy team can be reviewed manually. Never
-      // infer the identity of a missing chat for unattended archival.
-      if (!team.coordinatorThreadId && !manualEnd)
-        general("原会话 ID 未登记，无法核验协调者", "核对项目和团队来源，确认失联后手动结束。");
       if (suspected) {
+        if (!team.coordinatorThreadId)
+          autoBlockers.push({
+            member: COORDINATOR_INSTANCE_ID,
+            threadId: null,
+            reason: "原会话 ID 未登记",
+            suggestion: "按项目和团队 ID 核对后手动归档。"
+          });
         const seen = new Set<string>();
         for (const m of members) {
           if (m.phase === "KILLED") continue;
@@ -108,13 +107,12 @@ export class ArchiveReview {
             const thread = await this.readIdle(threadId);
             if (thread.status.type === "notLoaded") {
               unloaded.push(threadId);
-              if (!manualEnd)
-                blockers.push({
-                  member: m.instanceId,
-                  threadId,
-                  reason: "检查宿主未加载会话，无法确认空闲",
-                  suggestion: "回原聊天核对是否仍在工作；确认失联后可从侧栏手动结束团队。"
-                });
+              autoBlockers.push({
+                member: m.instanceId,
+                threadId,
+                reason: "当前宿主未加载此会话",
+                suggestion: "确认不再使用该团队后可手动归档。"
+              });
             }
           } catch (error) {
             blockers.push({
@@ -140,8 +138,10 @@ export class ArchiveReview {
       archivedAt,
       suspected,
       blockers,
+      autoBlockers,
       unloaded,
-      canArchive: !archived && !blockers.length && !unloaded.length
+      canArchive: !archived && !blockers.length,
+      canAutoArchive: !archived && !blockers.length && !autoBlockers.length
     };
   }
 }

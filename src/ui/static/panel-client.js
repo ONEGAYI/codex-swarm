@@ -2,6 +2,42 @@ import { storageView } from "./storage.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Inline frames grow to their document height. Bound the two scrollports,
+// not the iframe viewport (which can initially be tiny or arbitrarily tall).
+function panelSize(send) {
+  const html = document.documentElement;
+  const context = {};
+  let lastHeight;
+  function report() {
+    if (!html.hasAttribute("data-inline")) return;
+    const height = Math.ceil(document.body.getBoundingClientRect().height);
+    if (height > 0 && height !== lastHeight) {
+      lastHeight = height;
+      send({ method: "ui/notifications/size-changed", params: { height } });
+    }
+  }
+  const observer = new ResizeObserver(report);
+  observer.observe(document.body);
+  return {
+    update(patch) {
+      Object.assign(context, patch);
+      const { displayMode, containerDimensions: bounds } = context;
+      const inline = displayMode ? displayMode === "inline" : !bounds?.height;
+      html.toggleAttribute("data-inline", inline);
+      if (!inline) {
+        lastHeight = undefined;
+        html.style.setProperty("--panel-height", "100dvh");
+        return;
+      }
+      const limit = bounds?.maxHeight ?? bounds?.height;
+      const height = Number.isFinite(limit) && limit > 0 ? Math.min(480, limit) : 480;
+      html.style.setProperty("--panel-height", height + "px");
+      report();
+    },
+    close: () => observer.disconnect()
+  };
+}
+
 // Only the parent host can resolve requests. A tool-result notification may be
 // from the initial launcher or another operation and is never an RPC response.
 function hostBridge() {
@@ -10,6 +46,7 @@ function hostBridge() {
     closed = false;
   const pending = new Map();
   const send = (msg) => parent.postMessage({ jsonrpc: "2.0", ...msg }, "*");
+  const size = panelSize(send);
   function rpc(method, params, timeout = 12000) {
     if (closed) throw Error("侧栏连接已关闭，请重新打开。");
     return new Promise((resolve, reject) => {
@@ -32,8 +69,11 @@ function hostBridge() {
     if (e.source !== parent || m?.jsonrpc !== "2.0") return;
     if (m.method === "ui/resource-teardown") {
       closed = true;
+      size.close();
       for (const resolve of pending.values()) resolve({ error: { message: "侧栏已关闭" } });
       send({ id: m.id, result: {} });
+    } else if (!closed && m.method === "ui/notifications/host-context-changed") {
+      size.update(m.params);
     } else if (!m.method) pending.get(m.id)?.(m);
   });
   return async (name, args, timeout) => {
@@ -42,7 +82,10 @@ function hostBridge() {
       appCapabilities: {},
       protocolVersion: "2026-01-26"
     })
-      .then(() => send({ method: "ui/notifications/initialized", params: {} }))
+      .then((result) => {
+        send({ method: "ui/notifications/initialized", params: {} });
+        size.update(result?.hostContext);
+      })
       .catch((err) => {
         ready = null;
         throw err;
@@ -68,18 +111,18 @@ export function createPanel(refresh, pause) {
   const showStorage = storageView(root, call, () => {
     management.hidden = true;
     board.hidden = false;
-    window.scrollTo(0, scroll);
+    board.scrollTop = scroll;
     if (!current) void refresh();
   });
   let first,
     current,
     scroll = 0;
   function manage() {
-    scroll = window.scrollY;
+    scroll = board.scrollTop;
     pause();
     board.hidden = true;
     management.hidden = false;
-    window.scrollTo(0, 0);
+    management.scrollTop = 0;
     showStorage(Boolean(current));
   }
   document.getElementById("storageTab").onclick = manage;

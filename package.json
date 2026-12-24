@@ -1,6 +1,6 @@
 {
   "name": "codex-swarm",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Lightweight zero-daemon swarm orchestrator for OpenAI Codex: one-command setup, +25% blind-eval quality, -43% uncached tokens & Web UI",
   "homepage": "https://github.com/ONEGAYI/codex-swarm#readme",
   "repository": {
