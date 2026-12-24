@@ -4,9 +4,9 @@ English | [简体中文](./README.zh-CN.md)
 
 > Fork preview: see the [shared host and sidebar guide (Chinese)](docs/shared-host.zh-CN.md) for isolated verification. The upstream installer below changes the current Codex registration.
 
-[![CI](https://github.com/Anthemy/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/Anthemy/codex-swarm/actions/workflows/ci.yml)
+[![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.6.0-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.7.0-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 

@@ -4,9 +4,9 @@
 
 > 本 Fork 的共享 MCP、会话隔离和右侧栏入口请看 [独立验证与插件说明](docs/shared-host.zh-CN.md)。下文的上游安装命令会修改现有 Codex 注册。
 
-[![CI](https://github.com/Anthemy/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/Anthemy/codex-swarm/actions/workflows/ci.yml)
+[![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.6.0-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.7.0-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 

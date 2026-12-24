@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "swarm",
-  "version": "0.6.0",
-  "description": "在当前聊天中管理 Swarm 团队，查看成员和消息。",
+  "version": "0.7.0",
+  "description": "管理 Swarm 团队与看板，跨会话归档和清理工作空间、构建缓存。",
   "license": "Apache-2.0",
   "extensions": {
     "com.openai": {
@@ -10,7 +10,7 @@
       "interface": {
         "displayName": "Swarm",
         "shortDescription": "按会话隔离团队，共享 MCP 连接",
-        "longDescription": "查看当前会话的团队、工作状态和消息，支持独立 Git 工作树。",
+        "longDescription": "查看当前团队的进度和消息，使用独立 Git 工作树。跨会话查询存储、诊断归档阻塞，按清单确认缓存和工作空间清理。",
         "developerName": "ONEGAYI",
         "category": "Productivity",
         "capabilities": ["Read", "Write"],

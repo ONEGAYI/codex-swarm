@@ -4,6 +4,41 @@ All notable changes to `codex-swarm` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-24
+
+可以直接问 Agent 哪些团队占用空间、哪些会话阻止了归档，再到侧栏核对清理范围。归档保留全部数据；释放空间时可以只清理构建缓存。
+
+### 新功能
+
+**跨会话管理与自动归档**（协调者与侧栏，3357dff、df1207e）
+
+- 通过 `swarm_manage` 查询团队占用，按项目、成员或会话定位阻塞原因和处理建议。支持批量归档、恢复、设置保护和生成清理预览。
+- 当前库默认空闲 7 天后归档，旧库单独开启。启动和每小时检查，不能确认会话空闲时保留原状。恢复回到已结束，不重启成员。
+- 侧栏区分主聊天归档与团队归档。可按库和项目筛选，查看逐项处理结果。
+
+**构建缓存和分级清理**（存储管理，#2、#3、3357dff）
+
+- 一处查看新旧库，分别清理工作空间、附属会话或整个团队。保留主聊天，支持限期或永久保护。
+- 可只清理已核验的 Cargo 编译目录和本地 Node 依赖，保留独立副本、分支和会话。缓存大小已包含在工作空间统计中。
+- 清理清单绑定聊天连接，限时两分钟，执行前重新核对。删除整个工作空间需要单独确认丢弃成果。
+
+**原生看板与共享服务**（Codex 插件，#1、#4）
+
+- 在侧栏查看计划、实时讨论、成员活动和关系图。多个聊天可以复用同一个服务，同仓库的团队分别绑定各自聊天。
+
+### Bug 修复
+
+**Windows 工作区与变更归属**（Worker，#5、#6）
+
+- 在创建或恢复成员前预建授权目录，分别检查沙箱刷新和新建文件权限。预检失败保留原有成果。
+- 仅把成功的文件写入归到具体成员，共享变更无法确认作者时按团队提示。
+
+### 其他改进
+
+- 发布包排除本机生成的插件目录。桌面插件请在目标机从源码执行 `pnpm run build:plugin`，再从本地市场安装。
+
+> **升级提示**：自动归档不会删除文件或聊天。确认缓存清理前请停止构建并核对目录。共享依赖和硬链接可能使实际释放空间小于清单大小。
+
 ## [0.6.0] - 2026-12-15
 
 Initial public open-source release of `codex-swarm`.
@@ -20,3 +55,7 @@ Initial public open-source release of `codex-swarm`.
 - **Bilingual Web Board & Terminal Watch**: Session-local `127.0.0.1` HTTP+SSE Web UI with Overview, Discussion Board, Members, Hive/Mentions Graph playback, offline read-only SQLite fallback, and live English / Simplified Chinese (`EN` / `中文`) switching, alongside reconnecting `codex-swarm watch`.
 - **Cross-Platform Installer & Doctor**: Backup-safe `~/.codex/config.toml` patching and `$swarm` skill sync via `codex-swarm install`, `uninstall`, and `doctor`.
 - **Open-Source Repository Infrastructure**: Apache-2.0 `LICENSE`, English & Simplified Chinese READMEs, architecture guide, GitHub Actions CI/Release workflows, issue/PR templates, Dependabot, `CONTRIBUTING.md`, and `SECURITY.md`.
+
+<!-- 变更链接 -->
+[0.7.0]: https://github.com/ONEGAYI/codex-swarm/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/ONEGAYI/codex-swarm/commits/v0.6.0

@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.6.0`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.7.0`).
 
 ---
 
@@ -32,6 +32,13 @@ src/
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
 │   ├── owned-directories.ts        # Windows lease directory creation, preflight and identity checks
 │   ├── roster-manager.ts           # Worker spawn (fork/cold), batch add, model hot-swap, & cascade kill
+│   ├── storage-archive.ts           # Archive eligibility and per-session diagnostics
+│   ├── storage-recovery.ts          # Disconnected host checks
+│   ├── storage-libraries.ts         # Current and legacy catalogs, scheduling and policy
+│   ├── storage-manager.ts           # Inventory, revisions and cleanup execution
+│   ├── storage-batch.ts             # Chat-scoped previews and per-team receipts
+│   ├── storage-cache.ts             # Cargo and Node directory identification
+│   ├── storage-workspace.ts         # Managed directory, Git and removal checks
 │   ├── turn-driver.ts              # Turn execution, streaming deltas/diffs, compaction/quota handling
 │   ├── wakeup-scheduler.ts         # Micro-batched debounced mention wakeups & coordinator wait notifications
 │   ├── windows-directory-access.ts # Windows-only read-only check for READ_CONTROL and WRITE_DAC
@@ -39,7 +46,9 @@ src/
 │   ├── workspace-manager.ts        # inherit leases, share worktrees + dependency junctions, branch clones, batch merge
 │   └── workspace-ops.ts            # Per-turn fileChange & diff auditing against owned_paths leases
 ├── mcp/
-│   ├── tool-schemas.ts             # Zod v4 strict schemas & JSON Schemas for coordinator (4) and worker (3) tools
+│   ├── manage.ts                   # Coordinator storage queries and management
+│   ├── storage.ts                  # Panel previews, confirmation and storage tool routing
+│   ├── tool-schemas.ts             # Strict schemas for core coordinator and worker tools
 │   └── tool-dispatch.ts            # MCP tools/call dispatcher & structured error payload formatter
 └── ui/
     ├── web-server.ts               # 127.0.0.1 HTTP+SSE server (live + offline read-only modes) & CSP/frame guards
