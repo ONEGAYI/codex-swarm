@@ -121,7 +121,12 @@ try {
     if (name === "swarm_board" && showBoard) return { structuredContent: {
       id: "demo",
       snapshot: {
-        status: { title: "长讨论", members: [], head_seq: 30 }, swarmStatus: "COMPLETED", readOnly: true,
+        status: { title: "长讨论", members: [{
+          instance_id: "dev#1", name: "dev", role: "worker", state: "stopped", model: "gpt-6.3-astra",
+          effort: "ultra", speed: "fast", speed_multiplier: 2, settings: { status: "verified" }, sandbox: "read-only",
+          workspace_mode: "inherit", workspace_path: "example", channels: ["main"],
+          last_read_seq: 30, compaction_count: 0
+        }], head_seq: 30 }, swarmStatus: "COMPLETED", readOnly: true,
         recentMessages: Array.from({ length: 30 }, (_, i) => ({
           agent: "dev", seq: i + 1, text: "讨论消息 " + (i + 1), kind: "message", channel: "main"
         }))
@@ -388,6 +393,12 @@ try {
     const frame = document.querySelector("iframe");
     frame.srcdoc = frame.srcdoc;
   });
+  await app.locator("#tab-members").click();
+  await app.locator("#member-list").getByText("gpt-6.3-astra · ultra · fast").click();
+  await app.locator("#member-meta").getByText("ultra · fast (2×)", {exact:true}).waitFor();
+  await app.locator("#member-meta").getByText(/线程设置已核对|Thread settings verified/).waitFor();
+  await snap("worker-settings");
+  await app.locator("#drawer-close").click();
   await app.locator("#tab-board").click();
   await app.locator("#msg-30").waitFor();
   const board = app.locator("#current-team");

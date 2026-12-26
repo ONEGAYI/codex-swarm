@@ -48,6 +48,21 @@ node scripts/check-storage-host.mjs (Get-Command codex).Source
 - **实时更新**：侧栏通过应用专用的 `swarm_board` 等待当前团队的事件，按游标补读。超出短期缓存后重新读取快照，不将刷新当作协调者活动。面板不会推进成员的阅读游标。发送消息和停止成员另走 `swarm_board_action`。
 - **浏览器入口**：原 Web 看板仍可使用。若提示 `Unauthorized`，请从当前服务重新获取完整链接，或直接使用 Swarm 侧栏。看板链接含访问令牌，请勿公开分享。
 
+## 成员思考模式与速度
+
+先调用 `swarm(action="models")`，按目标模型查看 `supported_efforts`、`speeds` 和 `default_speed`。使用其他提供商时指定 `model_provider`。思考模式和速度独立选择：
+
+```json
+{"action":"model","name":"core","effort":"max","speed":"fast"}
+```
+
+- 新成员优先采用 `members[]` 中的单人设置，其次是 `add` 的批次设置、父会话和宿主配置。只改速度不会重置成员模型。用 `"inherit"` 让指定字段重新取父会话设置。
+- `standard` 是标准速度；`fast`、`ultrafast` 以模型目录为准。`"1.5x"`、`"2×"` 只有唯一匹配标称速度时才可用。加速可能增加用量；倍数不代表实测速率或计费倍率。目录无法核验新档时会报错，不会改用较低档位。
+- 正在工作的成员从下一次模型请求起使用新设置，已发出的请求不受影响。唤醒、停止后恢复沿用成员设置。通过 `settings.status` 区分宿主回读一致（`verified`）、当前回合接受更新（`applied`）和回读不完整（`unverified`）。宿主拒绝或回读不符会报错；重连后若没有回执，只能确认保存的选择。
+- `ultra`、`persistent` 是宿主模式，不能直接当作更高的单次推理强度。使用 Codex 0.180.0-alpha.5.1 和本地模拟提供商时，分别观测到请求的 `reasoning.effort` 为 `xhigh`、`disabled`。线上提供商的行为可能不同。
+
+构建后可运行 `node scripts/check-worker-settings.mjs (Get-Command codex).Source`。脚本需要本机模型缓存中有 GPT-6.3 Astra，使用临时 Codex 配置、真实 App Server 和本机回环模拟模型响应，检查继承、同一回合切换、唤醒和恢复，不向线上模型发送请求。
+
 ## 团队归档与清理
 
 在任意聊天中打开 **Swarm → 存储管理**，或问「哪些团队空闲超过 7 天但无法归档？列出具体会话、原因和建议」。无需先创建团队。主控的 `swarm_manage` 可跨聊天查询和管理；Worker 不具备此工具。主聊天和 Swarm 团队的归档互相独立。

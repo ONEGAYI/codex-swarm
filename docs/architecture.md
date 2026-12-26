@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.8.2`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.0`).
 
 ---
 
@@ -30,6 +30,7 @@ src/
 │   ├── deterministic-monitor.ts    # Zero-token stall, unanswered mention, compaction, & cycle detector
 │   ├── lifecycle-manager.ts        # High-level orchestrator facade wiring store, transport, monitor, & workspaces
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
+│   ├── model-settings.ts           # Provider catalogs, parent defaults, speed selection and host readback
 │   ├── owned-directories.ts        # Windows lease directory creation, preflight and identity checks
 │   ├── roster-manager.ts           # Worker spawn (fork/cold), batch add, model hot-swap, & cascade kill
 │   ├── storage-archive.ts           # Manual eligibility vs. unattended archive diagnostics
@@ -73,6 +74,7 @@ src/
 
 - **Coordinator Template & Forking**: When `fork: "coordinator"` is requested, `WorkerTransport` resolves the coordinator rollout/history (excluding known prior swarm worker threads), bootstraps an ephemeral template thread if needed, and calls `thread/fork(attachToSource: true)` so worker chats remain attached to the swarm rather than cluttering Codex's main chat list.
 - **Worker-to-Worker Forking**: `fork: "<member>"` forks directly from the target worker's thread after waiting for any active turn wind-down barrier.
+- **Model settings**: Resolve the parent settings and validate the entire batch against one paginated `model/list` per provider before forking. If `thread/read` omits speed, consult the parent thread's own local settings event. Fork, resume, and subsequent turns carry the chosen settings. Only worker threads enable `features.step_model_switching`. A live `turn/settings/update` affects subsequent steps; idle changes use `thread/settings/update` with notification/readback. Receipts are connection-local host evidence, not inference telemetry.
 - **Capability & Skill Control**:
   - Default worker config inherits configured MCP servers, plugins, skills, and network access while forcing `mcp_servers.swarm.enabled = false` and `mcp_servers.swarm_direct.enabled = false`.
   - When `worker_mcp_allowlist`, `CODEX_SWARM_WORKER_MCP_ALLOWLIST`, or member `mcp_allowlist` is set, only allowlisted entries stay enabled and built-in `multi_agent` is disabled.
@@ -88,7 +90,7 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 `SwarmStore` (`src/store/swarm-store.ts`) manages `state-v3.sqlite` with `PRAGMA journal_mode = WAL`, `PRAGMA busy_timeout = 5000`, and `PRAGMA foreign_keys = ON`. Core tables:
 
 - `swarms`: Swarm metadata, `cwd`, `repo_root`, `status` (`ACTIVE` | `COMPLETED` | `ARCHIVED`), `head_seq`, `plan_json`, `board_url`, `ui_token`, `worker_template_thread_id`.
-- `members`: `instance_id` (`<logicalName>#<generation>`), `role`, `phase`, `run_state`, `workspace_mode`, `workspace_path`, `git_branch`, `owned_paths_json`, `channels_json`, `last_read_seq`, `last_delivered_seq`, `compaction_count`, `joined_after_seq`, `left_after_seq`.
+- `members`: `instance_id` (`<logicalName>#<generation>`), `role`, `phase`, `run_state`, `model`, `effort`, `service_tier`, `speed_multiplier` (advertised, nullable), `workspace_mode`, `workspace_path`, `git_branch`, `owned_paths_json`, `channels_json`, `last_read_seq`, `last_delivered_seq`, `compaction_count`, `joined_after_seq`, `left_after_seq`.
 - `channels` & `channel_events`: `main` (immutable) plus topic channels and membership events.
 - `messages` & `message_recipients`: Sequenced `#seq` posts with `kind`, `delivery_mode`, `artifacts_json`, `full_brief_text`, and normalized recipient rows (`message_recipients(swarm_id, target_instance_id, msg_seq)`) for O(matching messages) unread queries.
 - `monitor_alerts`: Active/resolved stall, compaction, and dependency-cycle tracking keys.

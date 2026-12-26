@@ -30,7 +30,8 @@ const swarmActionEnum = z.enum([
 
 const workspaceModeEnum = z.enum(["inherit", "share", "branch"]);
 const sandboxModeEnum = z.enum(["read-only", "workspace-write", "danger-full-access"]);
-const effortLevelEnum = z.enum(["none", "minimal", "low", "medium", "high", "xhigh"]);
+const settingId = z.string().trim().min(1).max(96).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/);
+const speedId = z.string().trim().min(1).max(96).regex(/^(?:[a-zA-Z][a-zA-Z0-9_.-]*|\d+(?:\.\d+)?[xX×])$/);
 const channelOpEnum = z.enum(["create", "subscribe", "unsubscribe", "archive", "list"]);
 const mergeStrategyEnum = z.enum(["fast-forward", "merge-no-ff", "cherry-pick", "squash"]);
 
@@ -44,7 +45,8 @@ const MEMBER_FIELD_DESC = {
   mcp_allowlist: "Restrict new worker(s) to these MCP servers or plugins on action='add'. Omit to inherit configured MCP servers, plugins, skills, and multi-agent features. Passing [] or a non-empty list restricts to that allowlist and also disables built-in multi-agent and skill descriptions (unless worker_keep_skill_descriptions=true). 'swarm' and 'swarm_direct' are always disabled for workers.",
   model: "Model ID override for this worker (omit to inherit parent/coordinator model).",
   model_provider: "Optional model provider identifier.",
-  effort: "Optional reasoning effort override ('high' default; 'medium' for routine tasks; 'xhigh' for complex algorithms)."
+  effort: "Reasoning mode from action=models for this model (e.g. high, xhigh, max, ultra, persistent). Omit on add to inherit, or specify inherit. On model, omission keeps the target setting.",
+  speed: "Speed from action=models (standard, fast, ultrafast or a unique advertised multiplier such as 1.5x). Independent of effort. Omit on add to inherit. Faster tiers may increase usage."
 } as const;
 
 const swarmPlanSchema = z
@@ -89,7 +91,8 @@ const swarmAddMemberSchema = z
     mcp_allowlist: z.array(z.string().min(1)).optional().describe(MEMBER_FIELD_DESC.mcp_allowlist),
     model: z.string().min(1).optional().describe(MEMBER_FIELD_DESC.model),
     model_provider: z.string().min(1).optional().describe(MEMBER_FIELD_DESC.model_provider),
-    effort: effortLevelEnum.optional().describe(MEMBER_FIELD_DESC.effort)
+    effort: settingId.optional().describe(MEMBER_FIELD_DESC.effort),
+    speed: speedId.optional().describe(MEMBER_FIELD_DESC.speed)
   })
   .strict();
 
@@ -112,7 +115,8 @@ const swarmSchema = z
     mcp_allowlist: z.array(z.string().min(1)).optional().describe(MEMBER_FIELD_DESC.mcp_allowlist),
     model: z.string().min(1).optional().describe("Model ID for action='add', action='model', or optional hint on action='title'."),
     model_provider: z.string().min(1).optional().describe("Optional model provider identifier for action='add', action='model', or action='title'."),
-    effort: effortLevelEnum.optional().describe(MEMBER_FIELD_DESC.effort),
+    effort: settingId.optional().describe(MEMBER_FIELD_DESC.effort),
+    speed: speedId.optional().describe(MEMBER_FIELD_DESC.speed),
     all: z.boolean().optional().describe("When action='models', include all accepted models instead of defaults."),
     cascade: z.boolean().optional().describe("When action='kill', recursively kill descendants spawned by target (default true)."),
     force: z.boolean().optional().describe("When action='kill', remove worktree/clone even if dirty or unmerged after snapshot archiving."),
@@ -128,6 +132,9 @@ const swarmSchema = z
 
 export const swarmToolInputSchema = swarmSchema
   .superRefine((val, ctx) => {
+    if (val.speed !== undefined && val.action !== "add" && val.action !== "model") {
+      ctx.addIssue({code:"custom", path:["speed"], message:"Speed is only valid for add and model."});
+    }
     if (val.n !== undefined && val.tasks !== undefined) {
       ctx.addIssue({
         code: "custom",

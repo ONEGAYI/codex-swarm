@@ -64,6 +64,27 @@ describe("store/SwarmStore WAL projection", () => {
     reloaded.close();
   });
 
+  it("migrates pre-speed members on write, preserving effort and tier across reopen", () => {
+    const sqlite = path.join(tmpDir, "state.sqlite");
+    store.createSwarm({ swarmId: "settings", cwd: tmpDir, repoRoot: null, coordinatorModel: "model", coordinatorEffort: "max" });
+    store.close();
+    const old = new DatabaseSync(sqlite);
+    old.exec("ALTER TABLE members DROP COLUMN service_tier");
+    if (old.prepare("PRAGMA table_info(members)").all().some(c => c.name === "speed_multiplier"))
+      old.exec("ALTER TABLE members DROP COLUMN speed_multiplier");
+    old.close();
+    const legacy = new SwarmStore(sqlite, { readOnly: true });
+    expect(legacy.listMembers("settings")[0]).toMatchObject({effort:"max", serviceTier:null});
+    legacy.close();
+    store = new SwarmStore(sqlite);
+    store.updateMemberRuntime("settings", "coordinator#1", {
+      effort: "persistent", serviceTier: "priority", speedMultiplier: 1.5
+    });
+    store.close();
+    store = new SwarmStore(sqlite);
+    expect(store.listMembers("settings")[0]).toMatchObject({effort:"persistent", serviceTier:"priority", speedMultiplier:1.5});
+  });
+
   it("supports high-volume direct relational writes and concurrent read-only WAL queries without replay", () => {
     const sqlite = path.join(tmpDir, "state.sqlite");
     store.createSwarm({ swarmId: "replay", cwd: tmpDir, repoRoot: null, coordinatorModel: "model" });

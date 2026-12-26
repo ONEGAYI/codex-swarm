@@ -1,4 +1,4 @@
-import { $, avatar, escape, formatElapsed, icon, isDrawerBackdropClick, memberRow, messageText, planHtml, states, timestamp } from "./board.js";
+import { $, avatar, escape, formatElapsed, icon, isDrawerBackdropClick, memberRow, messageText, planHtml, speedLabel, states, timestamp } from "./board.js";
 import { discussion } from "./discussion.js";
 import { relationshipGraph } from "./graph.js";
 import { applyStaticTranslations, formatState, formatSwarmStatus, t, toggleLocale } from "./i18n.js";
@@ -200,7 +200,9 @@ function renderDrawer() {
   const wakeText = m.wake_mode ? `${m.wake_mode} (since #${m.wait_since ?? 0})` : "";
   const elapsed = m.state === "working" && m.active_turn_started_at_ms ? formatElapsed(Date.now() - m.active_turn_started_at_ms) : "";
   const meta = [
-    [t("drawer.meta.model"), [m.model, m.effort, m.model_provider].filter(Boolean).join(" · ")],
+    [t("drawer.meta.model"), [m.model, m.model_provider].filter(Boolean).join(" · ")],
+    [t("drawer.meta.performance"), [m.effort, speedLabel(m)].filter(Boolean).join(" · ")],
+    [t("drawer.meta.receipt"), m.settings ? t("drawer.settings." + m.settings.status) : ""],
     [t("drawer.meta.workspace"), `${m.workspace_mode} · ${m.workspace_path}`],
     [t("drawer.meta.branch"), m.git_branch],
     [t("drawer.meta.ownedPaths"), m.owned_paths?.join(", ") || t("drawer.meta.ownedPathsNone")],

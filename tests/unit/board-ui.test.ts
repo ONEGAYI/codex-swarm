@@ -210,6 +210,9 @@ describe("Web board views", () => {
         role: "worker",
         state: "custom_state",
         model: "gpt-5.4",
+        effort: "persistent",
+        speed: "fast",
+        speed_multiplier: 1.5,
         last_error_code: "ERR_X",
         last_error_message: "Writable roots fallback failed"
       },
@@ -218,6 +221,7 @@ describe("Web board views", () => {
       false
     );
     expect(row).toContain("custom_state");
+    expect(row).toContain("persistent · fast (1.5×)");
     expect(row).toContain("Writable roots fallback failed");
   });
 
