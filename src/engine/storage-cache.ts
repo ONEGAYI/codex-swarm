@@ -49,7 +49,7 @@ function cacheKind(dir: string, entries: fs.Dirent[]): CacheKind | undefined {
 
 // Count files once. Nested node_modules belong to their outer install.
 // Never traverse a dependency junction, a symlink or a second filesystem.
-export async function inspectWorkspace(root: string, instance?: string) {
+export async function inspectWorkspace(root: string, instance?: string, dedicatedThread = false) {
   const caches: CacheEntry[] = [];
   let lastChange = 0;
   const device = fs.lstatSync(root).dev;
@@ -58,15 +58,16 @@ export async function inspectWorkspace(root: string, instance?: string) {
   const pending: { dir: string; cache?: CacheEntry; discover: boolean }[] = [
     { dir: root, discover: !!instance }
   ];
-  while (pending.length) {
-    const item = pending.pop()!;
+  async function visit(item: (typeof pending)[number]) {
     let { cache, discover } = item;
     const { dir } = item;
     const st = fs.lstatSync(dir);
     if (!st.isDirectory() || st.isSymbolicLink()) throw Error("目录已变化，请重新扫描");
     if (st.dev !== device) throw Error("工作区包含独立挂载点，请人工核对");
     lastChange = Math.max(lastChange, st.ctimeMs, st.mtimeMs);
-    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    const entries = dedicatedThread
+      ? fs.readdirSync(dir, { withFileTypes: true })
+      : await fs.promises.readdir(dir, { withFileTypes: true });
     if (dir !== root && entries.some((e) => e.name.toLowerCase() === ".git")) {
       discover = false;
       if (cache) cache.blocked = "包含嵌套 Git 仓库";
@@ -87,13 +88,15 @@ export async function inspectWorkspace(root: string, instance?: string) {
       }
     }
     if (cache) cache.changed = Math.max(cache.changed, st.ctimeMs);
+    const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
+    const belowInstall = path.basename(dir) === "node_modules";
     for (const entry of entries) {
-      const file = path.join(dir, entry.name);
+      const file = prefix + entry.name;
       if (entry.isDirectory()) {
         pending.push({
           dir: file,
           cache,
-          discover: discover && entry.name !== ".git" && path.basename(dir) !== "node_modules"
+          discover: discover && entry.name !== ".git" && !belowInstall
         });
       } else if (entry.isFile()) {
         const info = fs.lstatSync(file, { throwIfNoEntry: false });
@@ -108,6 +111,12 @@ export async function inspectWorkspace(root: string, instance?: string) {
         }
       }
     }
+  }
+  // Overlap independent reads, not writes. Drain the whole group on error
+  // before returning control to a caller that might remove a workspace.
+  while (pending.length) {
+    const results = await Promise.allSettled(pending.splice(-8).map(visit));
+    for (const result of results) if (result.status === "rejected") throw result.reason;
   }
   caches.sort((a, b) => a.dir.localeCompare(b.dir));
   return { bytes, files, caches, lastChange };

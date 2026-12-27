@@ -52,7 +52,8 @@ describe("v0.5.2 tool schemas, worker tool surface, and skill/doc parity", () =>
       "mcp_allowlist",
       "model",
       "model_provider",
-      "effort"
+      "effort",
+      "speed"
     ];
     for (const field of expectedMemberFields) {
       expect(memberProps[field]?.description?.trim().length ?? 0).toBeGreaterThan(10);
@@ -85,6 +86,27 @@ describe("v0.5.2 tool schemas, worker tool surface, and skill/doc parity", () =>
       parser: "Build parser",
       verifier: "Run adversarial checks"
     });
+  });
+
+  it("accepts catalog effort and speed names at both levels without hard-coded model ceilings", () => {
+    const settings = { effort: "persistent", speed: "fast" };
+    const input = { action: "add", ...settings, members: [
+      { name: "first", brief: "test", effort: "ultra", speed: "standard" },
+      { name: "second", brief: "test", effort: "max", speed: "ultrafast" },
+      { name: "third", brief: "test", effort: "future-depth", speed: "1.5x" }
+    ] };
+    expect(parseSwarmToolInput(input)).toMatchObject(input);
+    expect(parseSwarmToolInput({action:"model",speed:"1.5×"}).speed).toBe("1.5×");
+    expect(() => parseSwarmToolInput({action:"status",speed:"fast"})).toThrow();
+    expect(parseSwarmToolInput({action: "model", name: "first", ...settings})).toMatchObject(settings);
+    for (const invalid of [{effort:" "}, {speed:1.5}, {speed:"fast\nother"}]) {
+      expect(() => parseSwarmToolInput({action:"add",name:"probe",brief:"test",...invalid})).toThrow();
+    }
+    for (const tool of [MCP_TOOL_DEFINITIONS, WORKER_MCP_TOOL_DEFINITIONS]) {
+      const props = tool.find(t => t.name === "swarm")!.inputSchema.properties as Record<string, JsonSchemaObject>;
+      expect(props.effort).not.toHaveProperty("enum");
+      expect(props.speed?.description).toBe(props.members.items?.properties?.speed.description);
+    }
   });
 
   it("documents read_board 16 KB pagination and contiguous cursor semantics", () => {

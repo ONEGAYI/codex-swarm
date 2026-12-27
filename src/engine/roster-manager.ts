@@ -51,6 +51,7 @@ import {
 } from "./worker-transport.js";
 import type { WorkspaceOps } from "./workspace-ops.js";
 import { OwnedDirectoryError } from "./owned-directories.js";
+import { modelCatalog, settingsResolver, speedName, turnSettings } from "./model-settings.js";
 
 const COORDINATOR_THREAD_SOURCE_KINDS: readonly ThreadSourceKind[] = [
   "cli",
@@ -156,6 +157,10 @@ export class RosterManager {
       model: m.model,
       model_provider: m.modelProvider,
       effort: m.effort,
+      speed: speedName(m.serviceTier),
+      service_tier: m.serviceTier,
+      speed_multiplier: m.speedMultiplier,
+      settings: this.deps.workerTransport.receipt(m),
       state: m.phase === "KILLED" ? "killed" : m.runState,
       sandbox: m.sandboxMode,
       workspace_mode: m.workspaceMode,
@@ -430,28 +435,18 @@ export class RosterManager {
     return this.buildSwarmStatusOutput(resolved.swarm, false);
   }
 
-  public async handleModels(caller: CallerContext, includeHidden: boolean): Promise<SwarmModelsOutput> {
+  public async handleModels(caller: CallerContext, includeHidden: boolean, providerOverride?: string): Promise<SwarmModelsOutput> {
     const resolved = await this.resolveCallerContext(caller, { createIfMissing: false });
     const fallbackModelInfo = resolved.actorMember
-      ? { model: resolved.actorMember.model }
+      ? { model: resolved.actorMember.model, modelProvider: resolved.actorMember.modelProvider }
       : await this.resolveDefaultModel(
           caller.role === "coordinator" ? canonicalizePath(caller.cwd) : undefined,
           caller.role === "coordinator" ? caller.codexThreadId : null
         );
     const currentModel = fallbackModelInfo.model;
 
-    const rawModelsRes = await this.deps.appServer
-      .request<{
-        data?: Array<{
-          id: string;
-          displayName?: string;
-          defaultReasoningEffort?: string;
-          supportedReasoningEfforts?: Array<{ reasoningEffort: string }>;
-          hidden?: boolean;
-          isDefault?: boolean;
-        }>;
-      }>("model/list", {})
-      .catch(() => ({ data: [] }));
+    const provider = providerOverride ?? fallbackModelInfo.modelProvider;
+    const models = await modelCatalog(this.deps.appServer, provider, includeHidden);
 
     const rateRes = await this.deps.appServer
       .request<{
@@ -462,16 +457,6 @@ export class RosterManager {
         } | null;
       }>("account/rateLimits/read", {})
       .catch(() => null);
-
-    const models = (rawModelsRes.data ?? [])
-      .filter((m) => includeHidden || !m.hidden)
-      .map((m) => ({
-        id: m.id,
-        display_name: m.displayName ?? m.id,
-        default_effort: m.defaultReasoningEffort ?? "medium",
-        supported_efforts: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
-        is_default: Boolean(m.isDefault)
-      }));
 
     const rl = rateRes?.rateLimits ?? null;
     return {
@@ -667,6 +652,7 @@ export class RosterManager {
       model?: string;
       modelProvider?: string;
       effort?: EffortLevel;
+      speed?: string;
     }
 
     let specs: ResolvedAddSpec[];
@@ -700,7 +686,8 @@ export class RosterManager {
           mcpAllowlist: m.mcp_allowlist,
           model: m.model?.trim() || undefined,
           modelProvider: m.model_provider,
-          effort: m.effort
+          effort: m.effort,
+          speed: m.speed
         };
       });
     } else {
@@ -737,13 +724,9 @@ export class RosterManager {
       }
     }
 
-    const resolved = await this.resolveCallerContext(caller, {
-      createIfMissing: true,
-      modelHint: input.model,
-      modelProviderHint: input.model_provider
-    });
+    // A first worker's overrides must not become the coordinator's defaults.
+    const resolved = await this.resolveCallerContext(caller, { createIfMissing: true });
     const swarm = resolved.swarm!;
-    const parentMember = resolved.actorMember!;
 
     return this.withRosterLock(swarm.swarmId, async () => {
       if (!this.deps.store.getSwarm(swarm.swarmId)) {
@@ -751,8 +734,13 @@ export class RosterManager {
       }
       this.deps.onSwarmActivated?.(swarm.swarmId);
       const allExistingMembers = this.deps.store.listMembers(swarm.swarmId, { includeKilled: true });
+      const parentMember = allExistingMembers.find(m => m.instanceId === resolved.actorInstanceId);
+      if (!parentMember || parentMember.phase !== "RUNNING")
+        throw new SwarmError("MEMBER_NOT_FOUND", "Parent member is no longer active.");
       const pendingLeases = [...this.deps.store.listActiveOwnedPathLeases(swarm.swarmId)];
-      const validatedSpecs = specs.map((item) => {
+      const inherited = await this.deps.workerTransport.defaults(parentMember, this.deps.codexHome);
+      const resolveSettings = settingsResolver(this.deps.appServer);
+      const validatedSpecs = await Promise.all(specs.map(async (item) => {
         const existingRows = allExistingMembers.filter((m) => m.logicalName === item.logicalName);
         if (existingRows.some((m) => m.phase === "RUNNING")) {
           throw new SwarmError("NAME_ALREADY_ACTIVE", `Member "${item.logicalName}" is already active.`, { name: item.logicalName });
@@ -781,7 +769,13 @@ export class RosterManager {
             : input.model_provider !== undefined
               ? input.model_provider
               : parentMember.modelProvider;
-        const effort: EffortLevel = item.effort ?? input.effort ?? parentMember.effort ?? "high";
+        const level = item.effort ?? input.effort;
+        const speed = item.speed ?? input.speed;
+        const { effort, serviceTier, speedMultiplier } = await resolveSettings(
+          model, modelProvider,
+          !level || level === "inherit" ? inherited.effort ?? undefined : level,
+          !speed || speed === "inherit" ? inherited.serviceTier : speed
+        );
         const sandbox: SandboxMode = inferDefaultSandboxMode(item.logicalName, item.sandbox ?? input.sandbox);
         const requestedChannels =
           item.channels && item.channels.length > 0
@@ -805,6 +799,8 @@ export class RosterManager {
           model,
           modelProvider,
           effort,
+          serviceTier,
+          speedMultiplier,
           sandbox,
           requestedChannels,
           briefChannel,
@@ -812,7 +808,7 @@ export class RosterManager {
           mcpAllowlist,
           forkSource
         };
-      });
+      }));
 
       await this.deps.workspaceOps.refreshBaseline(swarm);
 
@@ -842,6 +838,8 @@ export class RosterManager {
               model: item.model,
               modelProvider: item.modelProvider,
               effort: item.effort,
+              serviceTier: item.serviceTier,
+              speedMultiplier: item.speedMultiplier,
               sandboxMode: item.sandbox,
               workspaceMode: item.workspaceMode,
               workspacePath: ws.workspacePath,
@@ -857,6 +855,7 @@ export class RosterManager {
             try {
               const { threadId } = await this.deps.workerTransport.spawnOrFork({
                 swarm,
+                base: inherited.base,
                 forkSource: item.forkSource,
                 cwd: ws.workspacePath,
                 model: item.model,
@@ -965,8 +964,7 @@ export class RosterManager {
           const turnRes = await this.deps.appServer
             .request<{ turn: { id: string } }>("turn/start", {
               threadId: item.threadId,
-              model: item.member.model,
-              effort: item.member.effort ?? undefined,
+              ...turnSettings(item.member),
               input: turnInput
             })
             .catch(async (error: unknown) => {
@@ -990,6 +988,10 @@ export class RosterManager {
             thread_id: item.threadId,
             model: activeMember.model,
             effort: activeMember.effort,
+            speed: speedName(activeMember.serviceTier),
+            service_tier: activeMember.serviceTier,
+            speed_multiplier: activeMember.speedMultiplier,
+            settings: this.deps.workerTransport.receipt(activeMember),
             sandbox: activeMember.sandboxMode,
             workspace_mode: activeMember.workspaceMode,
             workspace_path: activeMember.workspacePath,
@@ -1143,75 +1145,83 @@ export class RosterManager {
         );
       }
 
-      if (target.instanceId !== resolved.actorInstanceId && target.runState === "working") {
-        throw new SwarmError(
-          "MEMBER_NOT_IDLE",
-          `Cannot switch model of working member "${target.logicalName}"; wait for it to finish its turn or interrupt it first.`,
-          { instanceId: target.instanceId }
+      return this.deps.wakeups.withMemberRpcLock(swarmId, target.instanceId, async () => {
+        const member = this.deps.store.getMemberByInstanceId(swarmId, target.instanceId);
+        if (!member || member.phase !== "RUNNING")
+          throw new SwarmError("MEMBER_NOT_FOUND", "Member no longer active.");
+        const model = input.model?.trim() || member.model;
+        const modelProvider = input.model_provider !== undefined ? input.model_provider : member.modelProvider;
+        const changingModel = model !== member.model || modelProvider !== member.modelProvider;
+        if (member.runState === "working" && member.instanceId !== resolved.actorInstanceId &&
+            (changingModel || !member.activeTurnId)) {
+          throw new SwarmError("MEMBER_NOT_IDLE",
+            "Only effort and speed can be updated on a running worker with a known turn ID.");
+        }
+        if (member.runState !== "stopped" && modelProvider !== member.modelProvider)
+          throw new SwarmError("MEMBER_NOT_IDLE", "Changing providers requires a stopped worker.");
+        const inherit = input.effort === "inherit" || input.speed === "inherit";
+        const parent = member.parentInstanceId
+          ? this.deps.store.getMemberByInstanceId(swarmId, member.parentInstanceId)
+          : null;
+        const defaults = inherit ? await this.deps.workerTransport.defaults(parent ?? member, this.deps.codexHome) : null;
+        const settings = await settingsResolver(this.deps.appServer)(
+          model, modelProvider,
+          input.effort === "inherit" ? defaults?.effort ?? undefined : input.effort ?? member.effort,
+          input.speed === "inherit" ? defaults?.serviceTier ?? "default" : input.speed ?? member.serviceTier
         );
-      }
+        const configured = { ...member, model, modelProvider, ...settings };
+        const quota = member.role === "worker" && member.runState === "stopped" &&
+          member.lastErrorCode != null && QUOTA_ERROR_CODES.has(member.lastErrorCode);
+        let resumed: string | undefined;
 
-      const coordMember = this.deps.store.getMemberByInstanceId(swarm.swarmId, COORDINATOR_INSTANCE_ID)!;
-      const appliedModel = input.model?.trim() || resolved.actorMember?.model || coordMember.model;
-      const appliedProvider = input.model_provider !== undefined ? input.model_provider : target.modelProvider;
-      const appliedEffort = input.effort !== undefined ? input.effort : target.effort;
-      const previousModel = target.model;
+        if (member.threadId) {
+          if (member.runState === "stopped" && member.role === "worker") {
+            await this.deps.workerTransport.resume(swarm, configured);
+          } else {
+            await this.deps.workerTransport.updateModelInPlace(configured);
+          }
+          if (quota) {
+            const response = await this.deps.appServer.request<{ turn: { id: string } }>("turn/start", {
+              threadId: member.threadId,
+              ...turnSettings(configured),
+              input: [{
+                type: "text",
+                text: `[swarm model switch] Switched model from ${member.model} to ${model} after quota/limit interruption. First inspect existing workspace edits and git status so you do not overwrite or redo completed work, then resume your unfinished assignment cleanly.`,
+                text_elements: []
+              }]
+            });
+            resumed = response.turn.id;
+          }
+        } else if (member.role === "worker") {
+          throw new SwarmError("MEMBER_NOT_FOUND", "Worker has no bound thread.");
+        }
 
-      const wasQuotaStopped =
-        target.role === "worker" &&
-        target.runState === "stopped" &&
-        target.lastErrorCode !== null &&
-        QUOTA_ERROR_CODES.has(target.lastErrorCode);
-
-      if (target.threadId) {
-        await this.deps.workerTransport.updateModelInPlace(target.threadId, appliedModel, appliedEffort);
-      }
-
-      let autoResumed = false;
-      let nextState = target.runState;
-      let nextTurnId = target.activeTurnId;
-
-      if (wasQuotaStopped && target.threadId) {
-        await this.deps.workerTransport.resume(swarm, target, {
-          model: appliedModel, modelProvider: appliedProvider
+        // A completion notification can win the race with either host request.
+        // Never write the old runState or activeTurnId back after a settings change.
+        const latest = this.deps.store.getMemberByInstanceId(swarmId, member.instanceId);
+        if (!latest || latest.phase !== "RUNNING" || latest.threadId !== member.threadId)
+          throw new SwarmError("MEMBER_NOT_FOUND", "Member changed during the settings update.");
+        const updated = this.deps.store.updateMemberRuntime(swarmId, member.instanceId, {
+          model, modelProvider, ...settings,
+          ...(resumed && !this.deps.turnDriver.hasTurnCompleted(resumed)
+            ? { runState: "working", activeTurnId: resumed, lastErrorCode: null, lastErrorMessage: null }
+            : {})
         });
-        const resumeTurn = await this.deps.appServer.request<{ turn: { id: string } }>("turn/start", {
-          threadId: target.threadId,
-          model: appliedModel,
-          effort: appliedEffort ?? undefined,
-          input: [
-            {
-              type: "text",
-              text: `[swarm model switch] Switched model from ${previousModel} to ${appliedModel} after quota/limit interruption. First inspect existing workspace edits and git status so you do not overwrite or redo completed work, then resume your unfinished assignment cleanly.`,
-              text_elements: []
-            }
-          ]
-        });
-        autoResumed = true;
-        nextState = "working";
-        nextTurnId = resumeTurn.turn.id;
-      }
-
-      const updated = this.deps.store.updateMemberRuntime(swarm.swarmId, target.instanceId, {
-        model: appliedModel,
-        modelProvider: appliedProvider,
-        effort: appliedEffort,
-        runState: nextState,
-        activeTurnId: nextTurnId,
-        lastErrorCode: autoResumed ? null : target.lastErrorCode,
-        lastErrorMessage: autoResumed ? null : target.lastErrorMessage
+        this.deps.emitMemberUpdated(updated);
+        return {
+          status: "model_updated" as const,
+          instance_id: updated.instanceId,
+          name: updated.logicalName,
+          previous_model: member.model,
+          applied_model: updated.model,
+          effort: updated.effort,
+          speed: speedName(updated.serviceTier),
+          service_tier: updated.serviceTier,
+          speed_multiplier: updated.speedMultiplier,
+          settings: this.deps.workerTransport.receipt(updated),
+          auto_resumed: !!resumed
+        };
       });
-      this.deps.emitMemberUpdated(updated);
-
-      return {
-        status: "model_updated",
-        instance_id: updated.instanceId,
-        name: updated.logicalName,
-        previous_model: previousModel,
-        applied_model: appliedModel,
-        effort: updated.effort,
-        auto_resumed: autoResumed
-      };
     });
   }
 

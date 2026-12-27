@@ -37,23 +37,27 @@ function normalizeForComparison(p: string): string {
   return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
 }
 
+function within(target: string, root: string): boolean {
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  return target === root || target.startsWith(prefix);
+}
+
+// Resolve the root once per synchronous ownership check. Never cache resolved
+// paths across awaits: a directory or junction could have been replaced.
+export function anyPathWithinRoot(candidates: Iterable<string>, root: string): boolean {
+  const base = normalizeForComparison(root);
+  for (const candidate of candidates) {
+    if (candidate && within(normalizeForComparison(candidate), base)) return true;
+  }
+  return false;
+}
+
 export function isPathWithinRoots(
   candidatePath: string,
   allowedRoots: readonly string[]
 ): boolean {
   const target = normalizeForComparison(candidatePath);
-  const sep = process.platform === "win32" ? "\\" : path.sep;
-  for (const rawRoot of allowedRoots) {
-    const root = normalizeForComparison(rawRoot);
-    if (target === root) {
-      return true;
-    }
-    const rootWithSep = root.endsWith(sep) ? root : root + sep;
-    if (target.startsWith(rootWithSep)) {
-      return true;
-    }
-  }
-  return false;
+  return allowedRoots.some((root) => within(target, normalizeForComparison(root)));
 }
 
 export function normalizeRepoRelativePath(rawPath: string): string {

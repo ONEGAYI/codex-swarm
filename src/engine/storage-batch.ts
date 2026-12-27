@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CLEANUP_PREVIEW_TTL_MS } from "../shared/constants.js";
 import type { Library } from "./storage-libraries.js";
 import type { CleanupItem, Plan, Scope, StorageManager } from "./storage-manager.js";
 import type { CacheKind } from "./storage-cache.js";
@@ -76,10 +77,10 @@ export class StorageBatch {
     this.cancel(owner);
     const plans: Batch["plans"] = [],
       skipped: Batch["skipped"] = [];
-    for (const target of targets) {
+    const inspect = async (target: Target) => {
       try {
         const plan = await this.get(target.library).plan(target.id, scope, cacheKind);
-        plans.push({ ...plan, library: target.library });
+        return { plan: { ...plan, library: target.library } };
       } catch (e) {
         let observed;
         if (scope === "cache") {
@@ -89,10 +90,18 @@ export class StorageBatch {
             /* Preserve the original refusal if the library or directory is unavailable. */
           }
         }
-        skipped.push({ ...target, status: "skipped", reason: message(e), ...(observed ? { observed } : {}) });
+        return { skip: { ...target, status: "skipped" as const, reason: message(e), ...(observed ? { observed } : {}) } };
+      }
+    };
+    // Previews are independent reads; confirmations still run one team at a time.
+    for (let i = 0; i < targets.length; i += 3) {
+      const group = await Promise.all(targets.slice(i, i + 3).map(inspect));
+      for (const entry of group) {
+        if (entry.plan) plans.push(entry.plan);
+        else skipped.push(entry.skip);
       }
     }
-    const manifest = { plans, skipped, scope, expires: Date.now() + 120000 };
+    const manifest = { plans, skipped, scope, expires: Date.now() + CLEANUP_PREVIEW_TTL_MS };
     if (plans.length) this.tickets.set(owner, { ...manifest, batchToken: randomUUID() });
     return manifest;
   }

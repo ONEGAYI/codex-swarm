@@ -1,4 +1,5 @@
 import http from "node:http";
+import { speedName } from "../engine/model-settings.js";
 import type {
   BoardMessageView,
   SwarmMemberStatusView,
@@ -49,7 +50,8 @@ function renderDashboard(state: {
   for (const m of state.members) {
     const wake = m.wake_mode ? ` w:${m.wake_mode}@#${m.wait_since ?? 0}` : "";
     const err = m.last_error_code ? ` ERR:${m.last_error_code}` : "";
-    const cursor = `r#${m.last_read_seq} p#${m.last_post_seq ?? "-"}${wake}${err}`;
+    const settings = [m.effort, m.speed, m.speed_multiplier && m.speed_multiplier > 1 ? m.speed_multiplier + "×" : ""].filter(Boolean).join(" / ");
+    const cursor = `r#${m.last_read_seq} p#${m.last_post_seq ?? "-"}${wake}${err}${settings ? " · " + settings : ""}`;
     lines.push(
       padCell(m.name, 18) +
         padCell(m.role, 13) +
@@ -489,6 +491,9 @@ export async function runSqliteTuiWatch(options: {
       model: m.model,
       model_provider: m.modelProvider,
       effort: m.effort,
+      speed: speedName(m.serviceTier),
+      service_tier: m.serviceTier,
+      speed_multiplier: m.speedMultiplier,
       state: m.phase === "KILLED" ? "killed" : m.runState,
       sandbox: m.sandboxMode,
       workspace_mode: m.workspaceMode,
@@ -508,7 +513,7 @@ export async function runSqliteTuiWatch(options: {
     const memberHash = members
       .map(
         (m) =>
-          `${m.instance_id}:${m.state}:${m.last_read_seq}:${m.last_post_seq ?? "-"}:${m.compaction_count}:${m.model}:${m.last_error_code ?? ""}:${m.wake_mode ?? ""}:${m.wait_since ?? ""}`
+          `${m.instance_id}:${m.state}:${m.last_read_seq}:${m.last_post_seq ?? "-"}:${m.compaction_count}:${m.model}:${m.effort}:${m.speed}:${m.last_error_code ?? ""}:${m.wake_mode ?? ""}:${m.wait_since ?? ""}`
       )
       .join("|");
     const swarmMeta = `${swarm.title}|${swarm.status}`;

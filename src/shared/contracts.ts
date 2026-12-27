@@ -39,7 +39,26 @@ export type MemberRunState = "waiting" | "working" | "stopped" | "killed";
 export type WakeMode = "mentions" | "anything";
 export type WorkspaceMode = "inherit" | "share" | "branch";
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
-export type EffortLevel = "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+// The app-server catalog, not a client-side enum, defines the available levels.
+export type EffortLevel = string;
+export interface SpeedOption {
+  speed: string;
+  service_tier: string;
+  description: string;
+  multiplier: number | null;
+}
+export interface SettingsReceipt {
+  status: "verified" | "applied" | "unverified";
+  source: string;
+  requested: { model: string; effort: string | null; service_tier: string | null };
+  observed?: { model?: string; effort?: string | null; service_tier?: string };
+}
+export interface WorkerSettingsView {
+  speed?: string | null;
+  speed_multiplier?: number | null;
+  service_tier?: string | null;
+  settings?: SettingsReceipt;
+}
 
 export type PostableMessageKind = "contract" | "decision" | "discovery" | "question" | "review" | "blocker" | "done";
 export type MessageKind = PostableMessageKind | "brief" | "control" | "message";
@@ -147,6 +166,8 @@ export interface MemberRecord {
   model: string;
   modelProvider: string | null;
   effort: EffortLevel | null;
+  serviceTier?: string | null;
+  speedMultiplier?: number | null;
   sandboxMode: SandboxMode;
   workspaceMode: WorkspaceMode;
   workspacePath: string;
@@ -235,6 +256,7 @@ export interface SwarmAddMemberSpec {
   model?: string;
   model_provider?: string;
   effort?: EffortLevel;
+  speed?: string;
 }
 
 export interface SwarmToolInput {
@@ -256,6 +278,7 @@ export interface SwarmToolInput {
   model?: string;
   model_provider?: string;
   effort?: EffortLevel;
+  speed?: string;
   all?: boolean;
   cascade?: boolean;
   force?: boolean;
@@ -277,7 +300,7 @@ export interface SwarmChannelStatusView {
 
 export type ChannelView = SwarmChannelStatusView;
 
-export interface SwarmMemberStatusView {
+export interface SwarmMemberStatusView extends WorkerSettingsView {
   instance_id: string;
   name: string;
   generation: number;
@@ -328,6 +351,8 @@ export interface SwarmModelsOutput {
     display_name: string;
     default_effort: string;
     supported_efforts: string[];
+    speeds: SpeedOption[];
+    default_speed: string;
     is_default: boolean;
   }>;
   rate_limits: {
@@ -338,7 +363,7 @@ export interface SwarmModelsOutput {
   } | null;
 }
 
-export interface SwarmAddedMemberView {
+export interface SwarmAddedMemberView extends WorkerSettingsView {
   instance_id: string;
   name: string;
   generation: number;
@@ -358,7 +383,7 @@ export interface SwarmAddOutput {
   added: SwarmAddedMemberView[];
 }
 
-export interface SwarmModelUpdateOutput {
+export interface SwarmModelUpdateOutput extends WorkerSettingsView {
   status: "model_updated";
   instance_id: string;
   name: string;

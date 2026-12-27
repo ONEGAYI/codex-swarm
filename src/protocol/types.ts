@@ -39,6 +39,8 @@ export interface ConfigReadResponse {
     plugins?: Record<string, unknown>;
     worker_mcp_allowlist?: string[];
     worker_keep_skill_descriptions?: boolean;
+    model_reasoning_effort?: string | null;
+    service_tier?: string | null;
   };
 }
 
@@ -90,6 +92,9 @@ type ThreadItem = {
 };
 
 export type ServerNotification =
+  | { method: "thread/settings/updated"; params: { threadId: string; threadSettings: {
+      model: string; effort: string | null; serviceTier: string | null;
+    } } }
   | { method: "turn/started" | "turn/completed"; params: { threadId: string; turn: Turn } }
   | { method: "item/completed"; params: { threadId: string; turnId?: string; item: ThreadItem } }
   | { method: "item/agentMessage/delta"; params: { threadId: string; turnId: string; delta: string } }

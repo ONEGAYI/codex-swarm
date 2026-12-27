@@ -15,6 +15,7 @@ import type {
 } from "../shared/contracts.js";
 import { type SwarmStore, toBoardMessageView } from "../store/swarm-store.js";
 import type { WorkerTransport } from "./worker-transport.js";
+import { turnSettings } from "./model-settings.js";
 
 interface PendingWakeTimer {
   firstScheduledAtMs: number;
@@ -255,17 +256,18 @@ export class WakeupScheduler {
     input: Array<{ type: "text"; text: string; text_elements: [] }>;
     resumeIfStopped?: boolean;
   }): Promise<{ turn: { id: string } } | { alreadyBusy: true }> {
-    const { swarm, member, input, resumeIfStopped = true } = params;
+    const { swarm, input, resumeIfStopped = true } = params;
     const backoffMs = this.options.activeWriterBackoffMs ?? 250;
     const sleep = (ms: number): Promise<void> =>
       ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve();
 
-    return this.withMemberRpcLock(swarm.swarmId, member.instanceId, async () => {
+    return this.withMemberRpcLock(swarm.swarmId, params.member.instanceId, async () => {
+      const member = this.store.getMemberByInstanceId(swarm.swarmId, params.member.instanceId);
+      if (!member || member.phase !== "RUNNING" || !member.threadId) return { alreadyBusy: true };
       const startRpc = async (): Promise<{ turn: { id: string } }> =>
         this.appServer.request<{ turn: { id: string } }>("turn/start", {
           threadId: member.threadId!,
-          model: member.model,
-          effort: member.effort ?? undefined,
+          ...turnSettings(member),
           input
         });
 

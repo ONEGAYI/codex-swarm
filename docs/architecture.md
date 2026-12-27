@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.8.2`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.1`).
 
 ---
 
@@ -30,12 +30,14 @@ src/
 │   ├── deterministic-monitor.ts    # Zero-token stall, unanswered mention, compaction, & cycle detector
 │   ├── lifecycle-manager.ts        # High-level orchestrator facade wiring store, transport, monitor, & workspaces
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
+│   ├── model-settings.ts           # Provider catalogs, parent defaults, speed selection and host readback
 │   ├── owned-directories.ts        # Windows lease directory creation, preflight and identity checks
 │   ├── roster-manager.ts           # Worker spawn (fork/cold), batch add, model hot-swap, & cascade kill
 │   ├── storage-archive.ts           # Manual eligibility vs. unattended archive diagnostics
 │   ├── storage-recovery.ts          # Disconnected host checks
 │   ├── storage-repair.ts            # Evidence and one-shot review for stale coordinator flags on closed teams
 │   ├── storage-libraries.ts         # Current and legacy catalogs, scheduling and policy
+│   ├── storage-inventory.ts         # Bounded metadata readers and watched, display-only directory measurements
 │   ├── storage-manager.ts           # Inventory, revisions and cleanup execution
 │   ├── storage-batch.ts             # Chat-scoped previews, per-item cleanup progress and team receipts
 │   ├── storage-cache.ts             # Cargo and Node directory identification
@@ -73,6 +75,7 @@ src/
 
 - **Coordinator Template & Forking**: When `fork: "coordinator"` is requested, `WorkerTransport` resolves the coordinator rollout/history (excluding known prior swarm worker threads), bootstraps an ephemeral template thread if needed, and calls `thread/fork(attachToSource: true)` so worker chats remain attached to the swarm rather than cluttering Codex's main chat list.
 - **Worker-to-Worker Forking**: `fork: "<member>"` forks directly from the target worker's thread after waiting for any active turn wind-down barrier.
+- **Model settings**: Resolve the parent settings and validate the entire batch against one paginated `model/list` per provider before forking. If `thread/read` omits speed, consult the parent thread's own local settings event. Fork, resume, and subsequent turns carry the chosen settings. Only worker threads enable `features.step_model_switching`. A live `turn/settings/update` affects subsequent steps; idle changes use `thread/settings/update` with notification/readback. Receipts are connection-local host evidence, not inference telemetry.
 - **Capability & Skill Control**:
   - Default worker config inherits configured MCP servers, plugins, skills, and network access while forcing `mcp_servers.swarm.enabled = false` and `mcp_servers.swarm_direct.enabled = false`.
   - When `worker_mcp_allowlist`, `CODEX_SWARM_WORKER_MCP_ALLOWLIST`, or member `mcp_allowlist` is set, only allowlisted entries stay enabled and built-in `multi_agent` is disabled.
@@ -88,7 +91,7 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 `SwarmStore` (`src/store/swarm-store.ts`) manages `state-v3.sqlite` with `PRAGMA journal_mode = WAL`, `PRAGMA busy_timeout = 5000`, and `PRAGMA foreign_keys = ON`. Core tables:
 
 - `swarms`: Swarm metadata, `cwd`, `repo_root`, `status` (`ACTIVE` | `COMPLETED` | `ARCHIVED`), `head_seq`, `plan_json`, `board_url`, `ui_token`, `worker_template_thread_id`.
-- `members`: `instance_id` (`<logicalName>#<generation>`), `role`, `phase`, `run_state`, `workspace_mode`, `workspace_path`, `git_branch`, `owned_paths_json`, `channels_json`, `last_read_seq`, `last_delivered_seq`, `compaction_count`, `joined_after_seq`, `left_after_seq`.
+- `members`: `instance_id` (`<logicalName>#<generation>`), `role`, `phase`, `run_state`, `model`, `effort`, `service_tier`, `speed_multiplier` (advertised, nullable), `workspace_mode`, `workspace_path`, `git_branch`, `owned_paths_json`, `channels_json`, `last_read_seq`, `last_delivered_seq`, `compaction_count`, `joined_after_seq`, `left_after_seq`.
 - `channels` & `channel_events`: `main` (immutable) plus topic channels and membership events.
 - `messages` & `message_recipients`: Sequenced `#seq` posts with `kind`, `delivery_mode`, `artifacts_json`, `full_brief_text`, and normalized recipient rows (`message_recipients(swarm_id, target_instance_id, msg_seq)`) for O(matching messages) unread queries.
 - `monitor_alerts`: Active/resolved stall, compaction, and dependency-cycle tracking keys.
@@ -96,7 +99,11 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 
 MCP startup and hourly sweeps share the panel's archive assessment. Historical member labels do not establish liveness. A missing coordinator registration or unloaded thread restricts unattended archival only. Manual archival checks service ownership, outstanding turns, host activity and explicit retention. The final SQLite transaction rechecks the snapshot before closing a disconnected registration or archiving a completed team. No automatic path deletes data or archives Codex chats.
 
-`swarm_manage` prepares manifests; only the panel receives the one-use confirmation token scoped to its connection and thread. Cache-only cleanup can target disconnected registrations without ending them. It rechecks the service before each removal. Workspace, history and full deletion still require a completed or archived team.
+`swarm_manage` prepares manifests; only the panel receives the one-use confirmation token scoped to its connection and thread. Single and batch cleanup previews expire 12 hours after generation. Reading a pending manifest does not renew it. Cache-only cleanup can target disconnected registrations without ending them. It rechecks the service before each removal. Workspace, history and full deletion still require a completed or archived team.
+
+The visible storage view checks `swarm_storage` with `pendingOnly: true` every two seconds. A matching `batchToken` avoids retransmitting the manifest. A new token invalidates an open confirmation without replacing its contents. When cancelling, the panel supplies the displayed token so a newer batch survives. Directory reads and independent workspace preflights run in bounded groups. Ownership queries read distinct registered paths from both stores at each check. Final validations and writes remain sequential.
+
+Both libraries share up to 14 short-lived Node worker threads for large inventories, reserving two logical CPUs for the host. Concurrent requests can share in-flight measurements. On Windows and macOS, passive panel updates can reuse directory totals for up to one minute while a recursive watcher is active. Notifications, watcher errors, cleanup and timeout invalidate those results. Manual refresh and agent queries request a full scan. Previews and final verification do not consume display measurements.
 
 With `track: true`, the panel submits the batch once via `swarm_cleanup` and reads the progress of that job via `swarm_storage`. A progress ID grants no write access. State is scoped to the same connection and thread. A remounted panel can reattach using `progress: "latest"`. Only verified removals count as completed; failed and skipped items are accounted for separately. The latest receipt expires after ten minutes or when superseded. Shutdown waits for accepted work before closing the app server and databases.
 

@@ -19,6 +19,8 @@ const protect = z
 const confirm = z
   .object({ library, token: z.string().uuid(), discardWorkspaces: z.boolean().default(false) })
   .strict();
+const pendingQuery = z.object({ pendingOnly: z.literal(true), batchToken: z.string().uuid().optional() }).strict();
+const cancelQuery = z.object({ cancelBatch: z.literal(true), batchToken: z.string().uuid().optional() }).strict();
 const appOnly = { ui: { visibility: ["app"], resourceUri: resource.uri } };
 export const storageTools = [
   manageTool,
@@ -33,6 +35,9 @@ export const storageTools = [
         scope: { type: "string", enum: [...scopes, "recover"] },
         cacheKind: manageTool.inputSchema.properties.cacheKind,
         targets: manageTool.inputSchema.properties.targets,
+        pendingOnly: { type: "boolean", description: "仅读取当前聊天的待确认清单，不扫描存储。" },
+        reuseMeasurements: { type: "boolean", description: "面板可复用一分钟内未收到变更通知的目录统计。手动刷新始终重新读取。" },
+        batchToken: { type: "string", description: "面板已显示的清单凭证。用于跳过未变清单，或只取消这一份清单。" },
         cancelBatch: { type: "boolean" },
         progress: { type: "string", description: "只读查询此聊天的清理进度：latest 或任务 ID。" }
       },
@@ -109,19 +114,25 @@ export async function storageCall(
         return storage.get(library).confirm(owner, token, discardWorkspaces);
       }
       if (name !== "swarm_storage") throw Error("未知存储操作");
+      const query = pendingQuery.safeParse(args);
+      if (query.success) {
+        const pending = storage.batch.pending(owner);
+        if (pending && pending.batchToken === query.data.batchToken) return { unchanged: true };
+        return { pending: pending ?? null };
+      }
       const progress = z
         .object({ progress: z.union([z.literal("latest"), z.string().uuid()]) })
         .strict()
         .safeParse(args);
       if (progress.success) return { progress: storage.batch.progress(owner, progress.data.progress) };
-      if (z.object({}).strict().safeParse(args).success)
-        return { ...(await storage.scan()), pending: storage.batch.pending(owner) };
-      if (
-        z
-          .object({ cancelBatch: z.literal(true) })
-          .strict()
-          .safeParse(args).success
-      ) {
+      const inventory = z.object({ reuseMeasurements: z.boolean().optional() }).strict().safeParse(args);
+      if (inventory.success)
+        return { ...(await storage.scan(inventory.data.reuseMeasurements)), pending: storage.batch.pending(owner) };
+      const cancel = cancelQuery.safeParse(args);
+      if (cancel.success) {
+        // An agent can publish a new manifest while an earlier preview is open.
+        if (cancel.data.batchToken && storage.batch.pending(owner)?.batchToken !== cancel.data.batchToken)
+          return { cancelled: false };
         storage.batch.cancel(owner);
         return { cancelled: true };
       }

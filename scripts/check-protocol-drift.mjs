@@ -56,9 +56,9 @@ function findCodexBinary() {
 const methods = {
   "config/read": ["ConfigReadParams", ["includeLayers"]],
   "thread/start": ["ThreadStartParams", ["cwd", "model", "modelProvider", "sandbox", "approvalPolicy", "config", "dynamicTools", "ephemeral", "historyMode", "developerInstructions"]],
-  "thread/resume": ["ThreadResumeParams", ["threadId", "config", "excludeTurns", "developerInstructions"]],
-  "thread/fork": ["ThreadForkParams", ["threadId", "lastTurnId", "attachToSource", "config", "excludeTurns"]],
-  "thread/settings/update": ["ThreadSettingsUpdateParams", ["threadId", "model", "effort", "sandboxPolicy"]],
+  "thread/resume": ["ThreadResumeParams", ["threadId", "config", "excludeTurns", "developerInstructions", "serviceTier"]],
+  "thread/fork": ["ThreadForkParams", ["threadId", "lastTurnId", "attachToSource", "config", "excludeTurns", "serviceTier"]],
+  "thread/settings/update": ["ThreadSettingsUpdateParams", ["threadId", "model", "effort", "sandboxPolicy", "serviceTier"]],
   "thread/inject_items": ["ThreadInjectItemsParams", ["threadId", "items"]],
   "skills/list": ["SkillsListParams", ["cwds"]],
   "thread/list": ["ThreadListParams", ["cwd", "sortKey"]],
@@ -67,12 +67,13 @@ const methods = {
   "thread/unsubscribe": ["ThreadUnsubscribeParams", ["threadId"]],
   "thread/delete": ["ThreadDeleteParams", ["threadId"]],
   "thread/compact/start": ["ThreadCompactStartParams", ["threadId"]],
-  "turn/start": ["TurnStartParams", ["threadId", "input", "model", "effort"]],
+  "turn/start": ["TurnStartParams", ["threadId", "input", "model", "effort", "serviceTier"]],
+  "turn/settings/update": ["TurnSettingsUpdateParams", ["threadId", "turnId", "model", "effort", "serviceTier"]],
   "turn/steer": ["TurnSteerParams", ["threadId", "input", "expectedTurnId"]],
   "turn/interrupt": ["TurnInterruptParams", ["threadId", "turnId"]],
-  "model/list": ["ModelListParams", ["limit", "includeHidden"]]
+  "model/list": ["ModelListParams", ["limit", "includeHidden", "cursor", "modelProvider"]]
 };
-const notifications = ["turn/started", "turn/completed", "item/completed", "item/agentMessage/delta", "turn/diff/updated", "thread/compacted"];
+const notifications = ["turn/started", "turn/completed", "item/completed", "item/agentMessage/delta", "turn/diff/updated", "thread/compacted", "thread/settings/updated"];
 const output = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-protocol-"));
 function source(file) {
   const raw = fs.readFileSync(path.join(output, file + ".ts"), "utf8");
@@ -107,6 +108,11 @@ try {
   assertFields("v2/DynamicToolFunctionSpec", ["name", "description", "inputSchema"]);
   assertFields("v2/DynamicToolCallOutputContentItem", ["type", "text"]);
   assertFields("v2/ThreadTurnsListResponse", ["data"]);
+  assertFields("v2/Model", ["supportedReasoningEfforts", "serviceTiers", "defaultServiceTier"]);
+  assertFields("v2/ThreadSettings", ["model", "effort", "serviceTier"]);
+  assertFields("v2/TurnSettingsUpdateResponse", ["status"]);
+  for (const file of ["ThreadResumeResponse", "ThreadForkResponse"])
+    assertFields("v2/" + file, ["model", "reasoningEffort", "serviceTier"]);
   console.log("Protocol drift check passed: " + Object.keys(methods).length + " requests, " + notifications.length + " notifications, and dynamic tool callback.");
 } finally {
   fs.rmSync(output, { recursive: true, force: true });

@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS members (
   model TEXT NOT NULL,
   model_provider TEXT,
   effort TEXT,
+  service_tier TEXT,
+  speed_multiplier REAL,
   sandbox_mode TEXT NOT NULL,
   workspace_mode TEXT NOT NULL,
   workspace_path TEXT NOT NULL,
@@ -240,6 +242,8 @@ function rowToMember(r: SqlRow): MemberRecord {
     model: String(r.model),
     modelProvider: (r.model_provider as string | null) ?? null,
     effort: (r.effort as EffortLevel | null) ?? null,
+    serviceTier: (r.service_tier as string | null) ?? null,
+    speedMultiplier: r.speed_multiplier == null ? null : Number(r.speed_multiplier),
     sandboxMode: r.sandbox_mode as SandboxMode,
     workspaceMode: r.workspace_mode as WorkspaceMode,
     workspacePath: String(r.workspace_path),
@@ -327,6 +331,12 @@ export class SwarmStore {
             ON message_mentions(swarm_id, target_instance_id, seq);
         `);
         const members = this.db.prepare("PRAGMA table_info(members)").all();
+        if (!members.some((column) => column.name === "service_tier")) {
+          this.db.exec("ALTER TABLE members ADD COLUMN service_tier TEXT;");
+        }
+        if (!members.some((column) => column.name === "speed_multiplier")) {
+          this.db.exec("ALTER TABLE members ADD COLUMN speed_multiplier REAL;");
+        }
         if (!members.some((column) => column.name === "mcp_allowlist_json")) {
           this.db.exec("ALTER TABLE members ADD COLUMN mcp_allowlist_json TEXT;");
         }
@@ -774,6 +784,8 @@ export class SwarmStore {
     model: string;
     modelProvider?: string | null;
     effort?: EffortLevel | null;
+    serviceTier?: string | null;
+    speedMultiplier?: number | null;
     sandboxMode: SandboxMode;
     workspaceMode: WorkspaceMode;
     workspacePath: string;
@@ -815,9 +827,9 @@ export class SwarmStore {
 
       this.db.prepare(
         `INSERT INTO members(swarm_id,instance_id,logical_name,generation,is_current_alias,role,parent_instance_id,thread_id,
-         phase,run_state,wake_mode,wait_since,last_read_seq,last_delivered_seq,model,model_provider,effort,sandbox_mode,
+         phase,run_state,wake_mode,wait_since,last_read_seq,last_delivered_seq,model,model_provider,effort,service_tier,speed_multiplier,sandbox_mode,
          workspace_mode,workspace_path,git_branch,owned_paths_json,channels_json,skills_json,mcp_allowlist_json,compaction_count,idle_since_ms,created_at_ms,updated_at_ms,joined_after_seq)
-         VALUES(?,?,?,?,1,?,?,?,'RUNNING',?,'mentions',?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`
+         VALUES(?,?,?,?,1,?,?,?,'RUNNING',?,'mentions',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`
       ).run(
         params.swarmId,
         instanceId,
@@ -833,6 +845,8 @@ export class SwarmStore {
         params.model,
         params.modelProvider ?? null,
         params.effort ?? null,
+        params.serviceTier ?? null,
+        params.speedMultiplier ?? null,
         params.sandboxMode,
         params.workspaceMode,
         params.workspacePath,
@@ -905,6 +919,17 @@ export class SwarmStore {
     ).all(swarmId).map((row) => String(row.thread_id));
   }
 
+  // Read the current references in one statement, including killed members
+  // and archived teams. Only this library's own independent copies are exempt.
+  public workspaceReferences(owner: string | null): string[] {
+    return this.db.prepare(`
+      SELECT cwd AS location FROM swarms
+      UNION SELECT repo_root FROM swarms WHERE repo_root IS NOT NULL
+      UNION SELECT workspace_path FROM members
+        WHERE ? IS NULL OR swarm_id <> ? OR workspace_mode = 'inherit'
+    `).all(owner, owner).map((row) => String(row.location));
+  }
+
   public listDescendants(swarmId: string, ancestorInstanceId: string, { onlyAlive = false } = {}): MemberRecord[] {
     const members = this.listMembers(swarmId);
     const descendants = members.filter((m) => m.parentInstanceId === ancestorInstanceId);
@@ -940,6 +965,8 @@ export class SwarmStore {
         | "model"
         | "modelProvider"
         | "effort"
+        | "serviceTier"
+        | "speedMultiplier"
         | "lastErrorCode"
         | "lastErrorMessage"
         | "idleSinceMs"
@@ -960,6 +987,8 @@ export class SwarmStore {
       model: "model",
       modelProvider: "model_provider",
       effort: "effort",
+      serviceTier: "service_tier",
+      speedMultiplier: "speed_multiplier",
       lastErrorCode: "last_error_code",
       lastErrorMessage: "last_error_message",
       idleSinceMs: "idle_since_ms",

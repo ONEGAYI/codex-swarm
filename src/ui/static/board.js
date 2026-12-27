@@ -168,6 +168,11 @@ export function planHtml(plan, members, messages, completedMembers = null) {
     }).join("")}`;
 }
 
+export function speedLabel(m) {
+  if (!m.speed) return "";
+  return m.speed_multiplier > 1 ? m.speed + " (" + m.speed_multiplier + "×)" : m.speed;
+}
+
 export function memberRow(m, latest, preview, compact = false) {
   const coord = m.role === "coordinator";
   const name = compact && coord ? escape(t("role.coordinator")) : `@${escape(m.name)}`;
@@ -176,7 +181,7 @@ export function memberRow(m, latest, preview, compact = false) {
   return `<button class="member-row" data-member="${escape(m.instance_id)}">
     ${avatar(m.name)}<span class="row-content"><span class="row-head"><b>${name}</b>
       ${!compact && coord ? `<small>${escape(t("role.coordinator"))}</small>` : ""}${status}
-      ${compact ? "" : `<small class="meta">${escape(m.model)}${m.effort ? ` · ${escape(m.effort)}` : ""}${seq ? ` · #${seq}` : ""}</small>`}
+      ${compact ? "" : `<small class="meta">${[m.model, m.effort, speedLabel(m)].filter(Boolean).map(escape).join(" · ")}${seq ? ` · #${seq}` : ""}</small>`}
     </span><span class="snippet">${escape(preview || (latest && messageText(latest)) || m.last_error_message || m.last_error_code || m.model || t("members.noMessages"))}</span></span>
     ${compact ? icon("chevron-right") : ""}</button>`;
 }

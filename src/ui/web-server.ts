@@ -17,6 +17,7 @@ import type {
   SwarmStatusOutput
 } from "../shared/contracts.js";
 import { getSwarmPaths } from "../shared/constants.js";
+import { speedName } from "../engine/model-settings.js";
 import { isSwarmError, SwarmError } from "../shared/errors.js";
 import { ALLOWED_FRAME_EXTENSIONS, canonicalizePath, isPathWithinRoots } from "../shared/paths.js";
 import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
@@ -132,6 +133,9 @@ function toOfflineMemberStatusView(m: MemberRecord): SwarmMemberStatusView & Rec
     model: m.model,
     model_provider: m.modelProvider,
     effort: m.effort,
+    speed: speedName(m.serviceTier),
+    service_tier: m.serviceTier,
+    speed_multiplier: m.speedMultiplier,
     state: m.phase === "KILLED" ? "killed" : m.runState,
     sandbox: m.sandboxMode,
     workspace_mode: m.workspaceMode,

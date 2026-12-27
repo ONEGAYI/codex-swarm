@@ -6,6 +6,7 @@ import { AuthTokenService } from "../../src/engine/auth-tokens.js";
 import { DeterministicMonitor } from "../../src/engine/deterministic-monitor.js";
 import { LifecycleManager } from "../../src/engine/lifecycle-manager.js";
 import { MentionRouter } from "../../src/engine/mention-router.js";
+import { settingsResolver } from "../../src/engine/model-settings.js";
 import { buildWorkerDeveloperInstructions } from "../../src/engine/worker-transport.js";
 import type { ServerNotification } from "../../src/protocol/types.js";
 import type {
@@ -304,6 +305,7 @@ class MockAppServerClient implements IAppServerClient {
       displayName: "GPT-6.2 Sol",
       defaultReasoningEffort: "xhigh",
       supportedReasoningEfforts: [
+        { reasoningEffort: "medium" },
         { reasoningEffort: "high" },
         { reasoningEffort: "xhigh" }
       ],
@@ -667,6 +669,185 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
     const clean = await manager.cleanSwarm(add.swarm_id, true);
     expect(clean.deletedThreads).toBe(1);
     expect(appServer.calls.find(call => call.method === "thread/delete")?.params).toEqual({ threadId: add.added[0].thread_id });
+  });
+
+  describe("worker settings", () => {
+    const model = "test-astra";
+    let rejection = "";
+    let wrong = false;
+    let unavailable = false;
+    beforeEach(() => {
+      rejection = "";
+      wrong = unavailable = false;
+      const original = appServer.request.bind(appServer);
+      appServer.request = async <T>(method: string, args?: unknown): Promise<T> => {
+        const p = args as Record<string, any>;
+        if (rejection === method) throw Error("settings rejected");
+        const result = await original<any>(method, args);
+        if (method === "model/list") {
+          if (!p.cursor) return { data: [{ id:"another" }], nextCursor:"page2" } as T;
+          return { data: [{
+            id: model, defaultReasoningEffort:"medium",
+            supportedReasoningEfforts: ["medium", "high", "xhigh", "max", "ultra", "persistent", "future-depth"].map(reasoningEffort => ({reasoningEffort})),
+            serviceTiers: [
+              { id:"priority",name:"Fast",description:"1.5x speed, increased usage" },
+              { id:"ultrafast",name:"Ultrafast",description:"Lowest latency" }
+            ]
+          }] } as T;
+        }
+        if (method === "thread/fork" || method === "thread/resume") {
+          result.reasoningEffort = wrong ? "low" : p.config.model_reasoning_effort;
+          result.serviceTier = p.serviceTier ?? "default";
+        }
+        if (method === "turn/settings/update") return {status: unavailable ? "targetUnavailable" : "applied"} as T;
+        if (method === "thread/settings/update" && p.effort) {
+          setTimeout(() => appServer.emitNotification({method:"thread/settings/updated", params:{
+            threadId:p.threadId, threadSettings:{model:p.model,effort:wrong ? "low" : p.effort,serviceTier:p.serviceTier ?? "default"}
+          }} as ServerNotification), 10);
+        }
+        return result;
+      };
+      appServer.mockThreads.set("coord-thread-1", {
+        id:"coord-thread-1", model, modelProvider:"lab", ...{reasoningEffort:"ultra",serviceTier:"priority"}
+      });
+    });
+    const add = async () => {
+      const res = await manager.handleSwarmTool(coordCaller, {action:"add", name:"dev", brief:"test"});
+      if (!("added" in res)) throw Error("missing worker");
+      return { id:res.swarm_id, member:res.added[0] };
+    };
+    it("discovers paginated model-specific tiers, inherits the parent and overrides per batch/member", async () => {
+      const info = await manager.handleSwarmTool(coordCaller, { action:"models", model_provider:"lab" });
+      if (!("models" in info)) throw Error("missing catalog");
+      expect(info.models.at(-1)).toMatchObject({
+        id:model, supported_efforts:expect.arrayContaining(["persistent","future-depth"]),
+        speeds:[
+          {speed:"standard",service_tier:"default"},
+          {speed:"fast",service_tier:"priority",multiplier:1.5},
+          {speed:"ultrafast",service_tier:"ultrafast",multiplier:null}
+        ]
+      });
+      const { id, member } = await add();
+      expect(member).toMatchObject({effort:"ultra",speed:"fast",service_tier:"priority",speed_multiplier:1.5,settings:{status:"verified"}});
+      const result = await manager.handleSwarmTool(coordCaller, {action:"add",effort:"persistent",speed:"1.5x",members:[
+        {name:"a",brief:"test"}, {name:"b",brief:"test",speed:"standard",effort:"max"},
+        {name:"c",brief:"test",speed:"ultrafast",effort:"future-depth"}
+      ]});
+      if (!("added" in result)) throw Error("missing workers");
+      expect(result.added.map(m => [m.effort,m.speed])).toEqual([["persistent","fast"],["max","standard"],["future-depth","ultrafast"]]);
+      expect(appServer.calls.filter(c=>c.method==="turn/start").map(c=>c.params)).toMatchObject([
+        {effort:"ultra", serviceTier:"priority"}, {effort:"persistent",serviceTier:"priority"},
+        {effort:"max",serviceTier:"default"}, {effort:"future-depth",serviceTier:"ultrafast"}
+      ]);
+      expect(store.getMemberByInstanceId(id,"b#1")).toMatchObject({serviceTier:"default"});
+      expect(appServer.calls.filter(c=>c.method==="model/list" && (c.params as any).cursor==="page2")).toHaveLength(3);
+      expect(appServer.calls.filter(c=>c.method==="model/list").every(c=>(c.params as any).modelProvider==="lab")).toBe(true);
+    });
+    it("accepts an advertised multiplication sign and keeps missing host readback explicit", async () => {
+      const original = appServer.request.bind(appServer);
+      appServer.request = async <T>(method: string, args?: unknown): Promise<T> => {
+        const result = await original<any>(method, args);
+        if (method === "thread/fork") delete result.serviceTier;
+        return result;
+      };
+      const result = await manager.handleSwarmTool(coordCaller,{action:"add",name:"dev",brief:"test",speed:"1.5×"});
+      expect(result).toMatchObject({added:[{speed:"fast",speed_multiplier:1.5,settings:{status:"unverified"}}]});
+    });
+
+    it("keeps a first worker's overrides separate from the coordinator and future siblings", async () => {
+      await manager.handleSwarmTool(coordCaller, {
+        action:"add", name:"other", brief:"test", model:"custom", speed:"standard", effort:"high"
+      });
+      const { member } = await add();
+      expect(member).toMatchObject({ model, effort:"ultra", speed:"fast" });
+      const caller: CallerContext = {
+        role:"worker", swarmId:store.listSwarms()[0].swarmId, instanceId:"other#1", logicalName:"other",
+        generation:1, parentInstanceId:"coordinator#1"
+      };
+      const child = await manager.handleSwarmTool(caller, {action:"add", name:"helper", brief:"test"});
+      expect(child).toMatchObject({ added:[{model:"custom",effort:"high",speed:"standard"}] });
+    });
+    it("rejects a cleared effort rather than accepting a null host override", async () => {
+      const original = appServer.request.bind(appServer);
+      appServer.request = async <T>(method: string, args?: unknown): Promise<T> => {
+        const result = await original<any>(method, args);
+        if (method === "thread/fork") result.reasoningEffort = null;
+        return result;
+      };
+      await expect(add()).rejects.toThrow(/effort/);
+      expect(appServer.calls.some(c => c.method === "turn/start")).toBe(false);
+    });
+    it("rejects unsupported settings before any batch worker can start", async () => {
+      for (const spec of [{effort:"made-up"}, {speed:"2x"}, {speed:"turbo"}]) {
+        await expect(manager.handleSwarmTool(coordCaller, {action:"add",members:[
+          {name:"one",brief:"test"}, {name:"two",brief:"test",...spec}
+        ]})).rejects.toThrow(/test-astra/);
+      }
+      expect(appServer.calls.some(c=>c.method==="thread/fork" || c.method==="turn/start")).toBe(false);
+    });
+    it("distinguishes missing catalog evidence from a model rejecting a setting", async () => {
+      rejection = "model/list";
+      const resolve = settingsResolver(appServer);
+      await expect(resolve(model, "lab", "ultra")).rejects.toThrow(/无法核验.*ultra/);
+      await expect(resolve(model, "lab", "high", "fast")).rejects.toThrow(/无法核验.*fast/);
+      await expect(resolve(model, "lab", "high")).resolves.toMatchObject({ effort: "high" });
+    });
+    it("uses a model default only when no parent or explicit effort exists and high is unavailable", async () => {
+      const resolve = settingsResolver({
+        async request<T>() {
+          return { data: [{
+            id: model, defaultReasoningEffort: "low",
+            supportedReasoningEfforts: [{ reasoningEffort: "low" }]
+          }] } as T;
+        }
+      });
+      await expect(resolve(model, null, undefined)).resolves.toMatchObject({ effort: "low" });
+      await expect(resolve(model, null, "high")).rejects.toThrow(/high/);
+    });
+    it("refuses a silent host downgrade before the first turn", async () => {
+      wrong = true;
+      await expect(add()).rejects.toThrow(/low/);
+      expect(appServer.calls.some(c=>c.method==="turn/start")).toBe(false);
+    });
+    it("updates a live turn only on applied; never resets the worker model or swallows rejection", async () => {
+      const {id,member} = await add();
+      const change = () => manager.handleSwarmTool(coordCaller, {action:"model", name:"dev", effort:"persistent", speed:"standard"});
+      unavailable = true;
+      await expect(change()).rejects.toThrow(/targetUnavailable/);
+      expect(store.getMemberByInstanceId(id,"dev#1")!.effort).toBe("ultra");
+      unavailable = false;
+      expect(await change()).toMatchObject({effort:"persistent",speed:"standard",settings:{status:"applied"}});
+      expect(appServer.calls.find(c=>c.method==="turn/settings/update")?.params).toMatchObject({
+        threadId:member.thread_id, turnId:"turn-1", effort:"persistent",serviceTier:"default"
+      });
+      store.updateMemberRuntime(id,"dev#1",{runState:"waiting",activeTurnId:null});
+      rejection = "thread/settings/update";
+      const update = () => manager.handleSwarmTool(coordCaller,{action:"model",name:"dev",effort:"max",speed:"fast"});
+      await expect(update()).rejects.toThrow("settings rejected");
+      rejection = "";
+      wrong = true;
+      await expect(update()).rejects.toThrow(/low/);
+      expect(store.getMemberByInstanceId(id,"dev#1")).toMatchObject({effort:"persistent",serviceTier:"default"});
+      wrong = false;
+      expect(await update()).toMatchObject({effort:"max",speed:"fast",settings:{status:"verified"}});
+      expect(await manager.handleSwarmTool(coordCaller,{action:"status"})).toMatchObject({
+        members:expect.arrayContaining([expect.objectContaining({name:"dev",effort:"max",speed:"fast"})])
+      });
+    });
+    it("persists speed through recovery and rechecks a stopped member before starting",async()=>{
+      const {id} = await add();
+      store.updateMemberRuntime(id,"dev#1",{runState:"stopped",activeTurnId:null,lastErrorCode:"usageLimitExceeded"});
+      const change = () => manager.handleSwarmTool(coordCaller,{action:"model",name:"dev",effort:"max",speed:"ultrafast"});
+      wrong=true;
+      await expect(change()).rejects.toThrow(/low/);
+      expect(appServer.calls.filter(c=>c.method==="turn/start")).toHaveLength(1);
+      wrong=false;
+      expect(await change()).toMatchObject({auto_resumed:true,speed:"ultrafast"});
+      expect(appServer.calls.filter(c=>c.method==="thread/resume").at(-1)?.params).toMatchObject({
+        config:{model_reasoning_effort:"max"},serviceTier:"ultrafast"
+      });
+      expect(appServer.calls.filter(c=>c.method==="turn/start").at(-1)?.params).toMatchObject({effort:"max",serviceTier:"ultrafast"});
+    });
   });
 
   it("pins visible contracts and open blockers beyond the read window", async () => {

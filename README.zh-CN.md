@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.8.2-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.9.1-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -193,11 +193,17 @@ $swarm 先落地共享类型与契约文件，再按 inherit + owned_paths 一�
 | `swarm_wait` | 仅主控 | 基于 `since` 的事件驱动等待（`wait_until: "mention" \| "all_idle"`），每 30 秒推送进度心跳，遇到紧急阻塞或提问立即唤醒 |
 | `swarm_manage` | 仅主控 | 跨会话查询和诊断、[核验并修复历史协调者状态](docs/shared-host.zh-CN.md#核验并修复历史协调者状态)、归档、恢复、设置保护期与自动归档策略、准备删除清单 |
 
+### 成员思考模式与速度
+
+用 `swarm(action="models")` 查看每个模型的 `supported_efforts` 和 `speeds`。新成员默认继承父会话，可在 `add` 或 `members[]` 里覆盖。若模型列出了对应选项，用 `{"action":"model","name":"core","effort":"ultra","speed":"fast"}` 即可调整正在工作的成员，从下一步请求起生效。倍数是标称速度，宿主回执见[档位与验证说明](docs/shared-host.zh-CN.md#成员思考模式与速度)。
+
 ### 归档与存储管理
 
 可以直接问「哪些团队空闲超过 7 天却不能归档？列出会话、原因和处理建议」，或说「归档能安全归档的已结束团队」。当前库默认空闲 7 天自动归档，插件发现的旧库默认关闭。归档只改变团队状态，不释放磁盘空间、不归档主聊天。恢复后回到已结束状态。
 
-在 **Swarm → 存储管理** 查看「需要处理」、按项目筛选、批量操作。要保留独立副本，可[只清理 Rust 编译产物或本地 Node 依赖](docs/shared-host.zh-CN.md#只清理构建缓存)。删除须由用户在侧栏确认，删除整个独立目录还须单独确认丢弃成果。详见[自动归档与清理边界](docs/shared-host.zh-CN.md#团队归档与清理)。
+在 **Swarm → 存储管理** 查看「需要处理」、按项目筛选、批量操作。要保留独立副本，可[只清理 Rust 编译产物或本地 Node 依赖](docs/shared-host.zh-CN.md#只清理构建缓存)。
+
+存储页每 2 秒检查一次待确认清单，不重扫工作区。清单在原聊天的同一服务连接中有效 12 小时，被替换后须重新核对。删除须由用户在侧栏确认，删除整个独立目录还须单独确认丢弃成果。详见[自动归档与清理边界](docs/shared-host.zh-CN.md#团队归档与清理)。
 
 ---
 

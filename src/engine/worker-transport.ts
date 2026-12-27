@@ -18,7 +18,7 @@ import {
 } from "../shared/constants.js";
 import type {
   CallerContext,
-  EffortLevel,
+  SettingsReceipt,
   IAppServerClient,
   MemberRecord,
   SandboxMode,
@@ -29,10 +29,12 @@ import { SwarmError, isSwarmError } from "../shared/errors.js";
 import { canonicalizePath, deriveOwnedWritableRoots, hasPathTraversal } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
 import { prepareOwnedDirectories } from "./owned-directories.js";
+import { checkSettings, parentDefaults, turnSettings, type HostSettings } from "./model-settings.js";
 
 export const DEFAULT_WORKER_MCP_ALLOWLIST: readonly string[] = [];
 
 const MAX_INJECTABLE_HISTORY_ITEMS = 24;
+type ConfigSnapshot = { config: ConfigReadResponse["config"]; failed: boolean };
 const COORDINATOR_THREAD_SOURCE_KINDS: readonly ThreadSourceKind[] = [
   "cli",
   "vscode",
@@ -370,6 +372,7 @@ export function extractInjectableHistoryItems(
 }
 
 export class WorkerTransport {
+  private readonly receipts = new Map<string, SettingsReceipt>();
   private baseConfig?: Promise<ConfigReadResponse["config"]>;
   private readonly memberMcpAllowlists = new Map<string, string[]>();
   private readonly skillCache = new Map<string, Promise<SkillMetadataEntry[]>>();
@@ -386,16 +389,50 @@ export class WorkerTransport {
   ) {}
 
   public reset(): void {
+    this.receipts.clear();
     this.baseConfig = undefined;
     this.skillCache.clear();
     this.coordinatorHistoryInFlight.clear();
   }
 
   public clearMemberMcpAllowlist(swarmId: string, instanceId: string): void {
+    this.receipts.delete(memberAllowlistKey(swarmId, instanceId));
     this.memberMcpAllowlists.delete(memberAllowlistKey(swarmId, instanceId));
   }
 
-  private async readBaseConfig(): Promise<{ config: ConfigReadResponse["config"]; failed: boolean }> {
+  public receipt(member: MemberRecord) {
+    const receipt = this.receipts.get(memberAllowlistKey(member.swarmId, member.instanceId));
+    if (receipt && receipt.requested.model === member.model &&
+        receipt.requested.effort === member.effort && receipt.requested.service_tier === member.serviceTier)
+      return receipt;
+    return undefined;
+  }
+
+  private record(member: MemberRecord, settings: SettingsReceipt) {
+    this.receipts.set(memberAllowlistKey(member.swarmId, member.instanceId), settings);
+    return settings;
+  }
+
+  public async defaults(parent: MemberRecord, home?: string) {
+    const settings = await parentDefaults(this.appServer, parent, home);
+    if (parent.role === "worker") return { ...settings, base: undefined };
+    const base = await this.readBaseConfig();
+    return {
+      effort: settings.effort ?? base.config.model_reasoning_effort,
+      serviceTier: settings.serviceTier ?? base.config.service_tier,
+      base
+    };
+  }
+
+  private workerConfig(base: Record<string, unknown>, member: MemberRecord) {
+    return {
+      ...base,
+      "features.step_model_switching": true,
+      ...(member.effort ? {model_reasoning_effort: member.effort} : {})
+    };
+  }
+
+  private async readBaseConfig(): Promise<ConfigSnapshot> {
     let pending = this.baseConfig;
     if (!pending) {
       pending = this.appServer
@@ -415,9 +452,10 @@ export class WorkerTransport {
 
   private async config(
     memberAllowlist?: readonly string[],
-    restrictInheritedCapabilities = false
+    restrictInheritedCapabilities = false,
+    snapshot?: ConfigSnapshot
   ): Promise<Record<string, unknown>> {
-    const { config: base, failed } = await this.readBaseConfig();
+    const { config: base, failed } = snapshot ?? await this.readBaseConfig();
     const allow = new Set<string>([
       ...DEFAULT_WORKER_MCP_ALLOWLIST,
       ...(base.worker_mcp_allowlist ?? []),
@@ -586,18 +624,55 @@ export class WorkerTransport {
     });
   }
 
-  public async updateModelInPlace(
-    threadId: string,
-    model: string,
-    effort: EffortLevel | null
-  ): Promise<void> {
-    await this.appServer
-      .request("thread/settings/update", {
-        threadId,
-        model,
-        effort: effort ?? undefined
-      })
-      .catch(() => undefined);
+  public async updateModelInPlace(member: MemberRecord): Promise<SettingsReceipt> {
+    const { threadId, activeTurnId } = member;
+    if (!threadId) throw new SwarmError("MEMBER_NOT_FOUND", "成员没有已绑定的会话");
+    this.receipts.delete(memberAllowlistKey(member.swarmId, member.instanceId));
+    const fields = turnSettings(member);
+    if (activeTurnId) {
+      const result = await this.appServer.request<{status: string}>("turn/settings/update", {
+        threadId, turnId: activeTurnId, ...fields
+      });
+      if (result?.status !== "applied")
+        throw new SwarmError("APP_SERVER_RPC_ERROR", "当前回合未接受设置：" + (result?.status ?? "unknown"));
+      // This response confirms publication to the running turn, not inference
+      // telemetry. Later turns carry the same choice via turn/start.
+      return this.record(member, {
+        source: "turn/settings/update", status: "applied",
+        requested: { model: member.model, effort: member.effort, service_tier: member.serviceTier ?? null }
+      });
+    }
+    let settings: HostSettings | undefined;
+    let notify!: () => void;
+    const received = new Promise<void>(resolve => { notify = resolve; });
+    const off = this.appServer.onNotification(n => {
+      if (n.method === "thread/settings/updated" && n.params.threadId === threadId) {
+        settings = n.params.threadSettings;
+        notify();
+      }
+    });
+    try {
+      await this.appServer.request("thread/settings/update", {threadId, ...fields});
+      // The RPC returns {}. The settings notification may follow the reply;
+      // an idempotent update may emit none. thread/read alone lacks speed.
+      if (!settings) {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([received, new Promise<void>(resolve => { timer = setTimeout(resolve, 500); })]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (!settings) {
+        const read = await this.appServer.request<{thread?: HostSettings & {id: string}}>(
+          "thread/read", {threadId, includeTurns: false}
+        ).catch(() => null);
+        if (!settings && read?.thread?.id === threadId) settings = read.thread;
+      }
+      return this.record(member, checkSettings(member, "thread/settings/update", settings));
+    } finally {
+      off();
+    }
   }
 
   public async resume(
@@ -616,7 +691,7 @@ export class WorkerTransport {
       this.memberMcpAllowlists.get(memberAllowlistKey(swarm.swarmId, member.instanceId));
     const restrictInheritedCapabilities = memberAllowlist !== undefined;
 
-    await this.appServer.request("thread/resume", {
+    const result = await this.appServer.request<HostSettings>("thread/resume", {
       threadId: member.threadId,
       cwd: member.workspacePath,
       model,
@@ -624,9 +699,12 @@ export class WorkerTransport {
       sandbox: member.sandboxMode,
       approvalPolicy: "never",
       developerInstructions: devInstructions,
-      config: await this.config(memberAllowlist, restrictInheritedCapabilities),
+      serviceTier: member.serviceTier ?? undefined,
+      config: this.workerConfig(await this.config(memberAllowlist, restrictInheritedCapabilities), member),
       excludeTurns: true
     });
+    this.receipts.delete(memberAllowlistKey(member.swarmId, member.instanceId));
+    const receipt = checkSettings({ ...member, model }, "thread/resume", result);
     await this.applyOwnedPathsSandbox(
       member.threadId,
       member.sandboxMode,
@@ -634,6 +712,7 @@ export class WorkerTransport {
       member.ownedPaths,
       checkedRoots
     );
+    this.record(member, receipt);
   }
 
   private async loadCoordinatorHistoryItems(
@@ -784,6 +863,7 @@ export class WorkerTransport {
   }
 
   public async spawnOrFork(params: {
+    base?: ConfigSnapshot;
     swarm: SwarmRecord;
     forkSource?: string;
     cwd: string;
@@ -816,7 +896,8 @@ export class WorkerTransport {
       sandbox: params.sandbox,
       approvalPolicy: "never" as const,
       developerInstructions: params.developerInstructions,
-      config: await this.config(normalizedAllowlist, restrictInheritedCapabilities)
+      serviceTier: params.member.serviceTier ?? undefined,
+      config: this.workerConfig(await this.config(normalizedAllowlist, restrictInheritedCapabilities, params.base), params.member)
     };
 
     let sourceThreadId: string;
@@ -860,7 +941,7 @@ export class WorkerTransport {
     }
 
     const forkFromSource = (threadId: string) =>
-      this.appServer.request<{
+      this.appServer.request<HostSettings & {
         thread: { id: string; attachedToThreadId: string | null };
       }>("thread/fork", {
         threadId,
@@ -870,7 +951,7 @@ export class WorkerTransport {
         ...commonOverrides
       });
 
-    let forkResult: { thread: { id: string; attachedToThreadId: string | null } };
+    let forkResult: Awaited<ReturnType<typeof forkFromSource>>;
     try {
       forkResult = await forkFromSource(sourceThreadId);
     } catch (error) {
@@ -894,6 +975,7 @@ export class WorkerTransport {
           "This Codex app-server did not create a hidden attached worker chat."
         );
       }
+      const receipt = checkSettings(params.member, "thread/fork", forkResult);
       if (historyItems.length > 0) {
         try {
           await this.appServer.request("thread/inject_items", {
@@ -917,6 +999,7 @@ export class WorkerTransport {
         }
       }
       await this.applyOwnedPathsSandbox(thread.id, params.sandbox, params.cwd, params.member.ownedPaths, checkedRoots);
+      this.record(params.member, receipt);
       return { threadId: thread.id };
     } catch (error) {
       await this.appServer.request("thread/unsubscribe", { threadId: thread.id }).catch(() => undefined);

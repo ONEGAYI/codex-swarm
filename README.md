@@ -6,7 +6,7 @@ English | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.8.2-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.9.1-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -193,11 +193,15 @@ $swarm Write shared contracts and types first, then add core, api, and ui in one
 | `swarm_wait` | Coordinator only | Event-driven wait from `since` (`wait_until: "mention" \| "all_idle"`) with 30s progress heartbeats and urgent interrupts |
 | `swarm_manage` | Coordinator only | Cross-chat inventory, blockers, verified repair of stale coordinator flags on completed teams, archive, restore, protection, policy and deletion previews |
 
+### Worker reasoning and speed
+
+Call `swarm(action="models")` for each model's `supported_efforts` and `speeds`. Workers inherit their parent's settings unless overridden in `add` or `members[]`. To change a running worker, use e.g. `{"action":"model","name":"core","effort":"ultra","speed":"fast"}` if both are listed. Changes apply to subsequent steps and wakes. Multipliers are advertised speeds, not measured throughput. Check `settings.status` for host confirmation, not backend reasoning strength.
+
 ### Team archive and storage
 
 Ask “Which teams have been idle for a week but cannot be archived? Show the affected conversations, reasons and next steps.” The current library defaults to seven idle days; the plugin's legacy library is opt-in. On startup and hourly, Swarm archives completed or verified disconnected teams without deleting data or changing the original Codex chat. Restore returns a team to completed, not running.
 
-Use **Swarm → 存储管理** for filters and bulk operations. A coordinator can prepare a deletion manifest, but the user must confirm in the panel. Discarding independent workspaces requires a separate acknowledgement. See the [storage guide (Chinese)](docs/shared-host.zh-CN.md#团队归档与清理).
+Use **Swarm → 存储管理** for filters and bulk operations. A coordinator can prepare a deletion manifest, but the user must confirm in the panel. The open storage view checks for new manifests every two seconds without rescanning workspaces. Each preview expires after 12 hours on the same connection. A replacement requires fresh confirmation. Discarding independent workspaces requires a separate acknowledgement. See the [storage guide (Chinese)](docs/shared-host.zh-CN.md#团队归档与清理).
 
 To keep the checkout, select **清理缓存** instead: preview Cargo debug/release artifacts, local Node dependencies, or both. Only verified Git-ignored cache directories in isolated workspaces are eligible. Cache sizes are included in workspace totals. Archiving never clears caches.
 
