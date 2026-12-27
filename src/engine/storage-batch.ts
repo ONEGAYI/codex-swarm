@@ -127,6 +127,7 @@ export class StorageBatch {
       throw Error("请单独确认丢弃独立目录内的全部成果");
     this.cancel(owner);
     const total = ticket.plans.reduce((n, plan) => n + itemCount(plan), 0);
+    const excluded = ticket.plans.reduce((n, plan) => n + plan.workspaceSkips.length, 0);
     const state: Progress = {
       id: randomUUID(),
       scope: ticket.scope,
@@ -136,9 +137,9 @@ export class StorageBatch {
       excludedTeams: ticket.skipped.length,
       team: null,
       current: null,
-      total,
+      total: total + excluded,
       completed: 0,
-      skipped: 0,
+      skipped: excluded,
       failed: 0,
       remaining: total,
       remainingBytes: ticket.plans.reduce((n, plan) => n + plan.bytes, 0),
@@ -193,7 +194,7 @@ export class StorageBatch {
             }
           }
         );
-        results.push({ ...target, status: "ok", ...result });
+        results.push({ ...target, status: plan.workspaceSkips.length ? "partial" : "ok", ...result });
       } catch (e) {
         // A failed team may already have removed some of its items. Keep those
         // successes, account for the failed item and skip the untouched tail.

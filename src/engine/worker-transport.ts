@@ -144,6 +144,9 @@ export function buildWorkerAssignmentHeader(spec: WorkerAssignmentHeaderSpec): s
     `[swarm initial assignment #${spec.briefSeq} for @${spec.logicalName}]`,
     `Identity: "${spec.logicalName}" (${spec.instanceId}) | Parent: @${spec.parentName}`,
     `Workspace: ${spec.workspaceMode} (${spec.workspacePath}) | Sandbox: ${spec.sandboxMode}`,
+    ...(process.platform === "win32" && spec.workspaceMode !== "inherit"
+      ? ["Keep the host's writable temporary directory for tools. Avoid redirecting TMP/TEMP into this checkout. Close only your own build servers and file handles before handoff; never change ACLs to clean up."]
+      : []),
     ...(spec.ownedPaths.length > 0
       ? [`Owned write paths: ${spec.ownedPaths.join(", ")} (do not modify files outside these paths)`]
       : []),
@@ -424,7 +427,19 @@ export class WorkerTransport {
     };
   }
 
-  private workerConfig(base: Record<string, unknown>, member: MemberRecord) {
+  private async workerConfig(member: MemberRecord, allowlist?: string[], restrict = false, snapshot?: ConfigSnapshot) {
+    const source = snapshot ?? await this.readBaseConfig();
+    const base = await this.config(allowlist, restrict, source);
+    // HotSpot locks down hsperfdata_<user> to the sandbox identity, even
+    // when a build rebinds TMP to its working tree. Never copy option values
+    // from the parent into a thread or override an existing JVM policy.
+    if (process.platform === "win32" && member.workspaceMode !== "inherit" && !source.failed) {
+      const configured = source.config.shell_environment_policy?.set ?? {};
+      const names = [...Object.keys(configured), ...Object.keys(process.env)];
+      if (!names.some(name => /^(?:JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS)$/i.test(name))) {
+        base["shell_environment_policy.set.JAVA_TOOL_OPTIONS"] = "-XX:+PerfDisableSharedMem";
+      }
+    }
     return {
       ...base,
       "features.step_model_switching": true,
@@ -700,7 +715,7 @@ export class WorkerTransport {
       approvalPolicy: "never",
       developerInstructions: devInstructions,
       serviceTier: member.serviceTier ?? undefined,
-      config: this.workerConfig(await this.config(memberAllowlist, restrictInheritedCapabilities), member),
+      config: await this.workerConfig(member, memberAllowlist, restrictInheritedCapabilities),
       excludeTurns: true
     });
     this.receipts.delete(memberAllowlistKey(member.swarmId, member.instanceId));
@@ -897,7 +912,7 @@ export class WorkerTransport {
       approvalPolicy: "never" as const,
       developerInstructions: params.developerInstructions,
       serviceTier: params.member.serviceTier ?? undefined,
-      config: this.workerConfig(await this.config(normalizedAllowlist, restrictInheritedCapabilities, params.base), params.member)
+      config: await this.workerConfig(params.member, normalizedAllowlist, restrictInheritedCapabilities, params.base)
     };
 
     let sourceThreadId: string;

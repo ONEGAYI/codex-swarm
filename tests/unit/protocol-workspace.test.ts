@@ -528,6 +528,27 @@ describe("engine/workspace-manager", () => {
     }
   });
 
+  it("does not fall back to recursive deletion if Git refuses a locked worktree", async () => {
+    const { repoRoot, store, manager } = initTempGitRepo();
+    try {
+      const spec = {
+        swarmId: "sw-locked", baseCwd: repoRoot, repoRoot, logicalName: "pilot",
+        generation: 1, mode: "share" as const, ownedPaths: []
+      };
+      const workspace = await manager.prepareWorkspace(spec);
+      gitSync(repoRoot, ["worktree", "lock", workspace.workspacePath]);
+      await expect(manager.inspectAndArchiveBeforeKill({
+        ...spec, ...workspace, instanceId: "pilot#1", force: true
+      })).rejects.toThrow(/锁定|locked/i);
+      expect(fs.existsSync(path.join(workspace.workspacePath, ".git"))).toBe(true);
+      expect(fs.existsSync(path.join(workspace.workspacePath, "README.md"))).toBe(true);
+      await expect(manager.cleanupSwarmWorkspaces(spec.swarmId, repoRoot)).rejects.toThrow(/锁定|locked/i);
+      expect(fs.existsSync(path.join(workspace.workspacePath, "README.md"))).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
   it("manages share worktrees, archives dirty files via linked-worktree-safe temp GIT_INDEX_FILE, and guards non-force kill", async () => {
     const { repoRoot, swarmHome, store, manager } = initTempGitRepo();
     try {

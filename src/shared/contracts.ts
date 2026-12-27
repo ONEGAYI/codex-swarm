@@ -727,6 +727,7 @@ export interface IWorkspaceManager {
       mergedCommitSha: string;
     }>;
   }>;
+  preflightSwarmCleanup?(swarmId: string, repoRoot: string | null): Promise<void>;
   cleanupSwarmWorkspaces(swarmId: string, repoRoot: string | null): Promise<void>;
 }
 

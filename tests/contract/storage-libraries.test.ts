@@ -1,5 +1,6 @@
 import { createServer } from "node:net";
 import { once } from "node:events";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -402,6 +403,58 @@ it("re-reads the activity clock for every candidate after a slow host check", as
   test.onRead = () => current.updateSwarmTitleAndPlan({ swarmId: "second", title: "Just updated" });
   await lib.sweep();
   expect(current.getSwarm("second")?.status).toBe("COMPLETED");
+});
+
+it.runIf(process.platform === "win32")("isolates a Windows sharing violation without removing the blocked workspace or its siblings' history", async () => {
+  const { id, current, call, home } = await fixture();
+  const dir = path.join(home, "clones", id, "extra-1");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "result"), "clean this copy only");
+  current.addMember({
+    swarmId: id, logicalName: "extra", parentInstanceId: "coordinator#1", threadId: "extra-worker",
+    model: "mock", sandboxMode: "workspace-write", workspaceMode: "branch", workspacePath: dir,
+    gitBranch: "swarm/" + id + "/extra-1", runState: "stopped", nowMs: 3
+  });
+  finish(current, id, 5);
+  const blocked = path.join(home, "clones", id, "dev-1");
+  const file = path.join(blocked, "编译中 & draft.bin");
+  const secondFile = path.join(blocked, "output.log");
+  fs.writeFileSync(file, "locked");
+  fs.writeFileSync(secondFile, "also locked");
+  const holder = spawn(path.join(process.env.SystemRoot!, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command",
+      "$f=[IO.File]::Open($env:LOCK_FILE,'Open','Read','ReadWrite'); $s=[IO.File]::Open($env:SECOND_LOCK,'Open','Read','ReadWrite'); [Console]::WriteLine('ready'); [void][Console]::ReadLine(); $f.Dispose(); $s.Dispose()"],
+    { windowsHide: true, env: { ...process.env, LOCK_FILE: file, SECOND_LOCK: secondFile } });
+  const exit = once(holder, "exit");
+  try {
+    await once(holder.stdout, "data", { signal: AbortSignal.timeout(8000) });
+    const targets = [{ library: "current", id }];
+    const all = await call("swarm_storage", { scope: "all", targets });
+    expect(all.batchToken).toBeUndefined();
+    expect(all.skipped[0].reason).toContain("占用");
+    const preview = await call("swarm_manage", { action: "preview_delete", scope: "workspace", targets });
+    expect(preview.plans[0].workspaces.map((w: { instance: string }) => w.instance)).toEqual(["extra#1"]);
+    expect(preview.plans[0].workspaceSkips[0]).toMatchObject({
+      instance: "dev#1", threadId: "new-worker",
+      issues: expect.arrayContaining([file, secondFile].map(p => expect.objectContaining({
+        path: p, reason: expect.stringContaining("占用"), suggestion: expect.stringContaining("关闭")
+      })))
+    });
+    const { pending } = await call("swarm_storage", { pendingOnly: true });
+    const { results } = await call("swarm_cleanup", { batchToken: pending.batchToken, discardWorkspaces: true });
+    expect(results[0]).toMatchObject({ status: "partial", workspaces: 1, reason: expect.stringContaining(file) });
+    expect(results[0].reason).toContain(secondFile);
+    expect((await call("swarm_storage", { progress: "latest" })).progress)
+      .toMatchObject({ completed: 1, skipped: 1, failed: 0, remaining: 0 });
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(fs.readFileSync(path.join(blocked, "changes"), "utf8")).toBe("dirty");
+    expect(current.listWorkerThreadIdsForCleanup(id)).toContain("new-worker");
+  } finally {
+    holder.stdin.end("\n");
+    await exit;
+  }
+  const next = await call("swarm_storage", { scope: "workspace", targets: [{library:"current", id}] });
+  expect(next.plans[0].workspaces[0].instance).toBe("dev#1");
 });
 
 it("checks independent workspace candidates concurrently and preserves manifest order", async () => {

@@ -11,10 +11,12 @@ import { CLEANUP_PREVIEW_TTL_MS, getSwarmPaths } from "../shared/constants.js";
 import { disconnectBlock } from "./storage-recovery.js";
 import { ArchiveReview, ThreadNotIdle, DAY, lastActivity, memberBlocks } from "./storage-archive.js";
 import { WorkspaceInventory } from "./storage-inventory.js";
+import { assertRemovable, describeIssues, RemovalBlocked, type RemovalIssue } from "./removal-check.js";
 import { HistoryRepair, repairCandidate } from "./storage-repair.js";
 import { inspectWorkspace, assertCachePath, type CacheEntry, type CacheKind } from "./storage-cache.js";
 import {
   verifyCache,
+  checkWorkspaceRemoval,
   workspaceTarget,
   measure,
   ownedDir,
@@ -54,6 +56,7 @@ export type Plan = {
     lastChange: number;
   })[];
   risks: { member: string; warnings: string[] }[];
+  workspaceSkips: { instance: string; threadId: string | null; issues: RemovalIssue[] }[];
   cacheKind?: CacheKind;
   caches: CacheEntry[];
   cacheSkips: string[];
@@ -475,6 +478,7 @@ export class StorageManager {
         for (const entry of candidates) {
           try {
             await verifyCache(dir, entry);
+            await assertRemovable(entry.dir);
             accepted.push(entry);
           } catch (e) {
             skipped.push(
@@ -509,6 +513,7 @@ export class StorageManager {
     const protectionRevision = this.store.protectionRevision(id);
     const changed = this.store.archiveTime(id);
     const risks: Plan["risks"] = [];
+    const workspaceSkips: Plan["workspaceSkips"] = [];
     const workspaces: Plan["workspaces"] = [];
     const threads: ThreadTarget[] = [];
     const { caches, cacheSkips } =
@@ -520,6 +525,13 @@ export class StorageManager {
         const target = workspaceTarget(this.home, team, m);
         if (!target) return;
         this.assertExclusive(id, target.dir);
+        try {
+          await checkWorkspaceRemoval(target);
+        } catch (error) {
+          // Full cleanup must never forget a workspace that could not be removed.
+          if (!(error instanceof RemovalBlocked) || scope !== "workspace") throw error;
+          return { skip: { instance: m.instanceId, threadId: m.threadId, issues: error.issues } };
+        }
         const warnings = await workspaceRisks(target);
         const workspace = { ...target, ...(await measure(target.dir)), instance: m.instanceId, threadId: m.threadId };
         return { risk: { member: m.instanceId, warnings }, workspace };
@@ -531,6 +543,10 @@ export class StorageManager {
         for (const result of group) {
           if (result.status === "rejected") throw result.reason;
           if (!result.value) continue;
+          if (result.value.skip) {
+            workspaceSkips.push(result.value.skip);
+            continue;
+          }
           risks.push(result.value.risk);
           workspaces.push(result.value.workspace);
         }
@@ -571,6 +587,8 @@ export class StorageManager {
         threads.push(target);
       }
     }
+    if (workspaceSkips.length && !workspaces.length)
+      throw Error(workspaceSkips.map(describeWorkspaceSkip).join("；"));
     if (scope !== "all" && !threads.length && !workspaces.length && !caches.length)
       throw Error("没有可清理的项目");
     return {
@@ -584,6 +602,7 @@ export class StorageManager {
       changed,
       protectionRevision,
       risks,
+      workspaceSkips,
       messages: team.headSeq,
       workspaces,
       threads,
@@ -653,6 +672,7 @@ export class StorageManager {
       report?.("checking", item);
       const owner = this.cacheOwner(plan, entry);
       if (owner.thread) await this.readIdle(owner.thread);
+      await assertRemovable(entry.dir);
       // An earlier directory or host round trip may have taken seconds. Recheck
       // this exact subtree and Git index, then synchronously validate ownership.
       const current = await inspectWorkspace(entry.dir, entry.instance);
@@ -684,7 +704,10 @@ export class StorageManager {
     try {
       if (plan.workspaces.length && !discardWorkspaces) throw Error("请单独确认丢弃独立目录内的全部成果");
       const freshPlan = await this.plan(id, scope, plan.cacheKind);
-      if (!isDeepStrictEqual(plan, freshPlan)) throw Error("预览后目标已变，请重新检查");
+      if (!isDeepStrictEqual(plan, freshPlan)) {
+        const detail = freshPlan.workspaceSkips.map(describeWorkspaceSkip).join("；");
+        throw Error("预览后目标已变，请重新检查" + (detail ? "：" + detail : ""));
+      }
       if (scope === "cache") return await this.clearCaches(freshPlan, onWrite, report);
       for (const item of freshPlan.workspaces) {
         const { bytes, files, instance, identity, lastChange, threadId, ...target } = item;
@@ -706,6 +729,7 @@ export class StorageManager {
         await removeWorkspace(target, async () => {
           if (threadId) await this.readIdle(threadId);
           validate();
+          await assertRemovable(target.dir);
           const risk = plan.risks.find((r) => r.member === instance);
           if (
             !isDeepStrictEqual(risk?.warnings, await workspaceRisks(target)) ||
@@ -744,6 +768,10 @@ export class StorageManager {
       return {
         removedBytes,
         workspaces: plan.workspaces.length,
+        ...(plan.workspaceSkips.length ? {
+          workspaceSkips: plan.workspaceSkips,
+          reason: plan.workspaceSkips.map(describeWorkspaceSkip).join("；")
+        } : {}),
         threads: plan.threads.length,
         boardRemoved: scope === "all"
       };
@@ -751,4 +779,8 @@ export class StorageManager {
       this.busy.delete(id);
     }
   }
+}
+
+function describeWorkspaceSkip(item: Plan["workspaceSkips"][number]) {
+  return [item.instance, item.threadId, describeIssues(item.issues)].filter(Boolean).join(" · ");
 }

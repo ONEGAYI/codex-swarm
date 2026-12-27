@@ -6,7 +6,7 @@ English | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.9.1-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.9.2-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -204,6 +204,8 @@ Ask “Which teams have been idle for a week but cannot be archived? Show the af
 Use **Swarm → 存储管理** for filters and bulk operations. A coordinator can prepare a deletion manifest, but the user must confirm in the panel. The open storage view checks for new manifests every two seconds without rescanning workspaces. Each preview expires after 12 hours on the same connection. A replacement requires fresh confirmation. Discarding independent workspaces requires a separate acknowledgement. See the [storage guide (Chinese)](docs/shared-host.zh-CN.md#团队归档与清理).
 
 To keep the checkout, select **清理缓存** instead: preview Cargo debug/release artifacts, local Node dependencies, or both. Only verified Git-ignored cache directories in isolated workspaces are eligible. Cache sizes are included in workspace totals. Archiving never clears caches.
+
+On Windows, isolated workers avoid sandbox-owned HotSpot performance directories by default. A workspace-only preview identifies blocked paths and excludes those copies; inspect any partial result before retrying. Swarm does not change permissions or override Git worktree locks.
 
 ---
 

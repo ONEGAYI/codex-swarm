@@ -409,6 +409,19 @@ it("finds archived and missing origins from a different session, without attachi
     db.close();
   }
 });
+it("keeps the board and linked worktree when a Git lock is added after preview", async () => {
+  const { dir, repo, preview, service, store, swarmId, deleted } = await setup("share");
+  const plan = await preview("all");
+  git(repo, "worktree", "lock", "--reason", "operator", dir);
+  await expect(service.confirm("chat", plan.token, true)).rejects.toThrow(/锁定/);
+  await expect(preview("workspace")).rejects.toThrow(/锁定/);
+  expect(fs.existsSync(path.join(dir, ".git"))).toBe(true);
+  expect(store.getSwarm(swarmId)?.status).toBe("COMPLETED");
+  expect(deleted).toEqual([]);
+  git(repo, "worktree", "unlock", dir);
+  expect((await preview("workspace")).workspaces).toHaveLength(1);
+});
+
 it("does not substitute the current repository if a former project path is missing", async () => {
   const { store, service, swarmId, repo, dir, deleted } = await setup();
   fs.renameSync(repo, repo + ".moved");

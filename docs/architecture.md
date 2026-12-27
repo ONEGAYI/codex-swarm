@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.1`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.2`).
 
 ---
 
@@ -32,6 +32,7 @@ src/
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
 │   ├── model-settings.ts           # Provider catalogs, parent defaults, speed selection and host readback
 │   ├── owned-directories.ts        # Windows lease directory creation, preflight and identity checks
+│   ├── removal-check.ts            # Read-only Windows delete-access and sharing checks before teardown
 │   ├── roster-manager.ts           # Worker spawn (fork/cold), batch add, model hot-swap, & cascade kill
 │   ├── storage-archive.ts           # Manual eligibility vs. unattended archive diagnostics
 │   ├── storage-recovery.ts          # Disconnected host checks
@@ -116,6 +117,8 @@ With `track: true`, the panel submits the batch once via `swarm_cleanup` and rea
 ---
 
 ## 5. Workspace Modes & Enforcement
+
+On Windows, independent workers use `-XX:+PerfDisableSharedMem` at fork and resume unless the host or shell policy already configures JVM options. This avoids sandbox-owned HotSpot performance directories without modifying the global environment. A short-lived Windows PowerShell reader checks DELETE access via OPEN_EXISTING, never sets a deletion disposition, and skips reparse point traversal. Only workspace-only previews may omit blocked workspaces; full cleanup must retain the registry if any workspace is blocked. A rejected Git removal does not authorize recursive filesystem fallback.
 
 In a shared checkout, only completed per-thread file changes (including rename destinations) identify the author. Failed and declined patches are not writes. Diff and Git fallback paths outside known leases are reported once per team as unattributed changes, not worker blockers.
 

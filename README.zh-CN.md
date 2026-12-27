@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.9.1-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.9.2-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -204,6 +204,8 @@ $swarm 先落地共享类型与契约文件，再按 inherit + owned_paths 一�
 在 **Swarm → 存储管理** 查看「需要处理」、按项目筛选、批量操作。要保留独立副本，可[只清理 Rust 编译产物或本地 Node 依赖](docs/shared-host.zh-CN.md#只清理构建缓存)。
 
 存储页每 2 秒检查一次待确认清单，不重扫工作区。清单在原聊天的同一服务连接中有效 12 小时，被替换后须重新核对。删除须由用户在侧栏确认，删除整个独立目录还须单独确认丢弃成果。详见[自动归档与清理边界](docs/shared-host.zh-CN.md#团队归档与清理)。
+
+Windows 独立工作区默认预防 Java 性能目录残留。选择「工作空间」时，清单会标明被占用、缺少权限或被 Git 锁定的工作区，保留受阻副本，其他副本仍可单独确认。详见[清理受阻时怎么办](docs/shared-host.zh-CN.md#清理受阻时怎么办)。
 
 ---
 

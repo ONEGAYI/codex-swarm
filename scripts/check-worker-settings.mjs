@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
+import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { startSwarmMcpServer } from "../dist/mcp-server.js";
 
@@ -19,6 +20,17 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   /^(PATH|TEMP|TMP|SYSTEMROOT|WINDIR|PATHEXT|USERPROFILE|HOME|COMSPEC|LOCALAPPDATA|APPDATA|PROGRAMFILES|PROGRAMDATA|LANG)$/i.test(key)
 ));
 env.CODEX_HOME = home;
+const java = process.argv.includes("--java");
+const cwd = java ? path.join(home, "repo") : home;
+const javaProbe = [
+  'if ($env:JAVA_TOOL_OPTIONS -ne "-XX:+PerfDisableSharedMem") { throw "Missing worker JVM setting" }',
+  'if ($env:SWARM_TEST_SENTINEL -ne "keep") { throw "Lost existing shell settings" }',
+  '$dir = (New-Item -ItemType Directory -Force .evidence).FullName',
+  '$env:TMP = $env:TEMP = $dir',
+  'java -version',
+  'if ($LASTEXITCODE -ne 0 -or (Get-ChildItem -Force -LiteralPath $dir -Filter "hsperfdata_*")) { throw "Unexpected JVM result" }',
+  'Write-Output "JAVA_PROBE_OK"'
+].join("; ");
 const requests = [];
 const endpoint = http.createServer(async (req, res) => {
   if (!req.url.endsWith("/responses")) {
@@ -36,13 +48,19 @@ const endpoint = http.createServer(async (req, res) => {
     model: payload.model,
     effort: payload.reasoning?.effort,
     tier: payload.service_tier ?? "default",
+    outputs: payload.input.filter(i => i.type === "function_call_output").map(i => i.output),
     finish(nextStep = false) {
       if (nextStep) {
-        // A read-only status call gives the active turn a second model step.
+        // A tool call gives the active turn a second model step.
         const item = {
-          type: "function_call", id: "fc_test", call_id: "call_test", name: "swarm",
+          type: "function_call", id: "fc_" + id, call_id: "call_" + id, name: "swarm",
           arguments: JSON.stringify({ action: "status" })
         };
+        if (java) {
+          item.name = payload.tools?.find(t => ["exec_command", "shell_command"].includes(t.name))?.name ?? "exec_command";
+          item.arguments = JSON.stringify(item.name === "exec_command"
+            ? {cmd: javaProbe, yield_time_ms: 15000} : {command: javaProbe, timeout_ms: 15000});
+        }
         res.write("data: " + JSON.stringify({ type:"response.output_item.done", output_index:0, item }) + "\n\n");
       }
       send("response.completed", { id, status: "completed", output: [] });
@@ -60,12 +78,24 @@ async function until(condition, label) {
 
 let server;
 try {
+  if (java) {
+    assert.equal(process.platform, "win32", "--java checks Windows worker processes");
+    fs.mkdirSync(cwd);
+    const git = (...args) => execFileSync("git", args, { cwd, env, windowsHide: true });
+    git("init", "-q");
+    // The Windows Oracle launcher may also write a regular JavaLauncher.log.
+    // Ignore fixture output, not source changes or protected directories.
+    fs.writeFileSync(path.join(cwd, ".gitignore"), "/.evidence/\n");
+    git("add", ".gitignore");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "test");
+  }
   endpoint.listen(0, "127.0.0.1");
   await once(endpoint, "listening");
   fs.writeFileSync(path.join(home, "catalog.json"), JSON.stringify({ models }));
   fs.writeFileSync(path.join(home, "config.toml"), [
     'model = "' + model + '"',
     'model_provider = "offline"',
+    ...(java ? ['shell_environment_policy.set.SWARM_TEST_SENTINEL = "keep"'] : []),
     'model_catalog_json = ' + JSON.stringify(path.join(home, "catalog.json")),
     '[model_providers.offline]',
     'name = "Local protocol fixture"',
@@ -75,26 +105,37 @@ try {
     'stream_max_retries = 0'
   ].join("\n"));
   server = await startSwarmMcpServer({
-    cwd: home, repoRoot: home, swarmHome: path.join(home, "swarm"),
+    cwd, repoRoot: cwd, swarmHome: path.join(home, "swarm"),
     env, codexBin: process.argv[2] || "codex", enableWebUi: false,
     stdin: new PassThrough(), stdout: new PassThrough()
   });
   const { appServer: host, lifecycle, store } = server;
   const { thread } = await host.request("thread/start", {
-    cwd: home, model, approvalPolicy: "never", sandbox: "read-only", serviceTier: "priority",
+    cwd, model, approvalPolicy: "never", sandbox: "read-only", serviceTier: "priority",
     config: { model_reasoning_effort: "ultra", ...(process.platform === "win32" ? {"windows.sandbox":"unelevated"} : {}) }
   });
   await host.request("thread/inject_items", {threadId:thread.id,items:[
     {type:"message",role:"developer",content:[{type:"input_text",text:"Offline settings check."}]}
   ]});
-  const caller = { role: "coordinator", cwd: home, codexThreadId: thread.id, bridgeSessionId: "offline" };
+  const caller = { role: "coordinator", cwd, codexThreadId: thread.id, bridgeSessionId: "offline" };
   const swarm = args => lifecycle.handleSwarmTool(caller, args);
   const catalog = (await swarm({ action: "models" })).models.find(m => m.id === model);
   assert.ok(catalog.supported_efforts.includes("persistent"));
   assert.ok(catalog.speeds.some(s => s.speed === "fast" && s.service_tier === "priority"));
   console.log("Catalog", catalog.supported_efforts, catalog.speeds);
-  const selected = await swarm({action: "add", name: "pilot", brief: "Offline verification.", sandbox: "read-only"});
+  const selected = await swarm({
+    action: "add", name: "pilot", brief: "Offline verification.",
+    ...(java ? {workspace:"share", sandbox:"workspace-write"} : {sandbox:"read-only"})
+  });
   const pilot = selected.added[0];
+  const verifyJava = request => {
+    const output = JSON.stringify(request.outputs.at(-1));
+    assert.ok(output?.includes("JAVA_PROBE_OK"), output?.slice(0, 700) ?? "Missing shell result");
+    const scratch = path.join(pilot.workspace_path, ".evidence");
+    assert.ok(fs.statSync(scratch).isDirectory());
+    assert.ok(!fs.readdirSync(scratch).some(s => s.startsWith("hsperfdata_")));
+    console.log("PASS: JVM used worker-local TEMP without creating hsperfdata");
+  };
   const member = () => store.getMemberByInstanceId(selected.swarm_id, pilot.instance_id);
   const verify = async (result, effort, speed, source) => {
     console.log(source, result.settings);
@@ -121,6 +162,7 @@ try {
   console.log("live", switched.settings);
   initial.finish(true);
   const live = await receive(1, "max (same turn)", "default");
+  if (java) verifyJava(live);
   assert.equal(live.effort, "max");
   live.finish();
   await until(() => member().runState === "waiting", "first completion");
@@ -142,9 +184,22 @@ try {
   const resumed = await receive(4, "persistent", "priority");
   const status = (await swarm({ action:"status" })).members.find(m => m.name === "pilot");
   await verify(status, "persistent", "fast", "resumed");
-  resumed.finish();
+  resumed.finish(java);
+  if (java) {
+    const after = await receive(5, "persistent (same turn)", "priority");
+    verifyJava(after);
+    after.finish();
+  }
   await until(() => member().runState === "waiting", "resumed completion");
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, java ? 6 : 5);
+  if (java) {
+    const expected = path.join(home, "swarm", "worktrees", selected.swarm_id, "pilot-1");
+    assert.equal(path.resolve(pilot.workspace_path), expected);
+    const killed = await swarm({action:"kill", name:"pilot"});
+    assert.equal(killed.killed[0].workspace_removed, true);
+    assert.ok(!fs.existsSync(expected));
+    console.log("PASS: test worktree removed by Swarm");
+  }
   console.log("PASS: real Codex attached worker, inheritance, live change, wake, idle update, persistent");
 } finally {
   endpoint.closeAllConnections();

@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { canonicalizePath } from "../shared/paths.js";
 import type { MemberRecord, SwarmRecord } from "../shared/contracts.js";
 import { getSwarmPaths } from "../shared/constants.js";
+import { assertRemovable, RemovalBlocked } from "./removal-check.js";
 
 import { assertCachePath, inspectWorkspace, type CacheEntry } from "./storage-cache.js";
 
@@ -92,10 +93,7 @@ export function workspaceTarget(home: string, team: SwarmRecord, m: MemberRecord
   };
 }
 
-export async function removeWorkspace(
-  { dir, repo, branch, mode }: WorkspaceTarget,
-  beforeRemoval: () => Promise<void>
-) {
+async function registrationFor({ dir, repo, mode }: WorkspaceTarget) {
   if (mode === "share" && repo && fs.existsSync(path.join(repo, ".git"))) {
     // Only modify the original repo's own registration. No status, diff or ancestry checks.
     const list = await git(repo, "worktree", "list", "--porcelain", "-z");
@@ -104,18 +102,33 @@ export async function removeWorkspace(
       return first?.startsWith("worktree ") && same(first.slice(9), dir);
     });
     if (registration) {
+      if (registration.split("\0").some(field => field === "locked" || field.startsWith("locked ")))
+        throw new RemovalBlocked([{ path: dir, code: "GIT_LOCKED", reason: "Git 工作树已锁定",
+          suggestion: "请先核对锁定原因，由维护者解除锁定后再预览。" }]);
       if (same(dir, repo) || !fs.lstatSync(path.join(dir, ".git")).isFile())
         throw Error("不能移除项目主目录");
-      await beforeRemoval();
-      await git(repo, "worktree", "remove", "--force", dir);
-      if (registration.split("\0").includes("branch refs/heads/" + branch)) {
-        await git(repo, "branch", "-D", "--", branch);
-      }
-      return;
+      return registration;
     }
   }
-  // Clones and detached leftovers are confined to the exact registered plugin directory.
+}
+
+export async function checkWorkspaceRemoval(target: WorkspaceTarget) {
+  await assertRemovable(target.dir);
+  await registrationFor(target);
+}
+
+export async function removeWorkspace(target: WorkspaceTarget, beforeRemoval: () => Promise<void>) {
+  const { dir, repo, branch } = target;
+  const registration = await registrationFor(target);
   await beforeRemoval();
+  if (registration && repo) {
+    await git(repo, "worktree", "remove", "--force", dir);
+    if (registration.split("\0").includes("branch refs/heads/" + branch)) {
+      await git(repo, "branch", "-D", "--", branch);
+    }
+    return;
+  }
+  // Clones and detached leftovers are confined to the exact registered plugin directory.
   await fs.promises.rm(dir, { recursive: true, force: false });
 }
 

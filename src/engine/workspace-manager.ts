@@ -24,6 +24,7 @@ import {
   normalizeRepoRelativePath
 } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
+import { assertRemovable } from "./removal-check.js";
 
 const MAX_CMD_OUTPUT_TAIL_CHARS = 4_096;
 const CANDIDATE_DEPENDENCY_DIRS = ["node_modules", ".venv", "venv"] as const;
@@ -456,25 +457,13 @@ export class WorkspaceManager implements IWorkspaceManager {
         }
       }
 
+      await assertRemovable(params.workspacePath);
       if (params.mode === "share") {
-        try {
-          await this.runGit([
-            "-C",
-            repoRoot,
-            "worktree",
-            "remove",
-            "--force",
-            params.workspacePath
-          ]);
-        } catch {
-          await this.unlinkManagedJunctions(params.workspacePath);
-          await this.removeDirWithRetry(params.workspacePath);
-          await this.runGit(["-C", repoRoot, "worktree", "prune"]).catch(() => undefined);
-        }
+        // A Git refusal (including a locked worktree) is not permission to
+        // bypass its registration and recursively erase the directory.
+        await this.runGit(["-C", repoRoot, "worktree", "remove", "--force", params.workspacePath]);
         if (params.gitBranch) {
-          await this.runGit(["-C", repoRoot, "branch", "-D", params.gitBranch]).catch(
-            () => undefined
-          );
+          await this.runGit(["-C", repoRoot, "branch", "-D", "--", params.gitBranch]);
         }
       } else {
         await this.removeDirWithRetry(params.workspacePath);
@@ -975,32 +964,40 @@ export class WorkspaceManager implements IWorkspaceManager {
     return unlinked;
   }
 
+  public async preflightSwarmCleanup(swarmId: string, repoRoot: string | null): Promise<void> {
+    if (!/^[a-zA-Z0-9_-]+$/.test(swarmId)) throw new SwarmError("INVALID_NAME", "团队 ID 无效");
+    for (const parent of [this.paths.worktreesDir, this.paths.clonesDir]) {
+      const dir = path.join(parent, swarmId);
+      const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (!stat) continue;
+      if (!stat.isDirectory() || stat.isSymbolicLink() || path.relative(canonicalizePath(dir), dir))
+        throw new SwarmError("PERMISSION_DENIED", "团队目录已被替换：" + dir);
+      await assertRemovable(dir);
+      if (parent !== this.paths.worktreesDir || !repoRoot || !fs.existsSync(repoRoot)) continue;
+      const { stdout } = await this.runGit(["-C", repoRoot, "worktree", "list", "--porcelain", "-z"]);
+      for (const row of stdout.split("\0\0")) {
+        const fields = row.split("\0");
+        const wt = fields[0]?.slice("worktree ".length);
+        if (wt && !path.relative(path.dirname(wt), dir) &&
+            fields.some(f => f === "locked" || f.startsWith("locked ")))
+          throw new SwarmError("PERMISSION_DENIED", "Git 工作树已锁定：" + wt + "。请先核对锁定原因。");
+      }
+    }
+  }
+
   public async cleanupSwarmWorkspaces(
     swarmId: string,
     repoRoot: string | null
   ): Promise<void> {
+    await this.preflightSwarmCleanup(swarmId, repoRoot);
     const swarmWtRoot = path.join(this.paths.worktreesDir, swarmId);
     if (fs.existsSync(swarmWtRoot)) {
-      try {
-        const entries = fs.readdirSync(swarmWtRoot, { withFileTypes: true });
-        for (const entry of entries) {
-          if (entry.isDirectory()) {
-            const wtPath = path.join(swarmWtRoot, entry.name);
-            await this.unlinkManagedJunctions(wtPath);
-            if (repoRoot && fs.existsSync(repoRoot)) {
-              await this.runGit([
-                "-C",
-                repoRoot,
-                "worktree",
-                "remove",
-                "--force",
-                wtPath
-              ]).catch(() => undefined);
-            }
-          }
-        }
-      } catch {
-        // Proceed with directory cleanup below
+      for (const entry of fs.readdirSync(swarmWtRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        const wtPath = path.join(swarmWtRoot, entry.name);
+        await this.unlinkManagedJunctions(wtPath);
+        if (repoRoot && fs.existsSync(repoRoot) && fs.existsSync(path.join(wtPath, ".git")))
+          await this.runGit(["-C", repoRoot, "worktree", "remove", "--force", wtPath]);
       }
       await this.removeDirWithRetry(swarmWtRoot);
     }
@@ -1213,7 +1210,7 @@ export class WorkspaceManager implements IWorkspaceManager {
   }
 
   private async removeDirWithRetry(targetPath: string): Promise<void> {
-    const retryableCodes = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
+    const retryableCodes = new Set(["EBUSY", "ENOTEMPTY"]);
     for (let attempt = 0; attempt < 10; attempt++) {
       try {
         fs.rmSync(targetPath, { recursive: true, force: true });
