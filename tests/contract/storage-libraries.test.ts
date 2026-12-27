@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, afterEach, vi } from "vitest";
 import { SwarmStore } from "../../src/store/swarm-store.js";
 import { StorageLibraries } from "../../src/engine/storage-libraries.js";
+import { WorkspaceInventory } from "../../src/engine/storage-inventory.js";
 import { storageCall } from "../../src/mcp/storage.js";
 import type { IAppServerClient } from "../../src/shared/contracts.js";
 
@@ -477,6 +478,46 @@ it("shares directory enumeration across concurrent full inventory requests", asy
   } finally {
     read.mockRestore();
   }
+});
+
+it("fresh scans never reuse a finished read waiting for another directory", async () => {
+  const { home, root, id } = await fixture();
+  const inventory = new WorkspaceInventory(false);
+  const job = (base: string) => ({ dir: path.join(base, "clones", id, "dev-1"), instance: "dev#1" });
+  const fast = job(home), slow = job(root);
+  let unblock!: () => void;
+  const gate = new Promise<void>(resolve => { unblock = resolve; });
+  const read = fs.promises.readdir.bind(fs.promises);
+  const spy = vi.spyOn(fs.promises, "readdir").mockImplementation(async (...args) => {
+    if (args[0] === slow.dir) await gate;
+    return read(...args);
+  });
+  try {
+    const initial = inventory.scan([fast], false);
+    const blocked = inventory.scan([slow], false);
+    // The first folder should be observable even before the slower read ends.
+    const first = await Promise.race([initial, new Promise<null>(resolve => setTimeout(() => resolve(null), 500))]);
+    fs.writeFileSync(path.join(fast.dir, "new"), "more");
+    const newer = inventory.scan([fast], false);
+    unblock();
+    await blocked;
+    expect((await newer)[0]?.bytes).toBe(9);
+    expect(first?.[0]?.bytes).toBe(5);
+  } finally {
+    unblock();
+    await inventory.close();
+    spy.mockRestore();
+  }
+});
+
+it("settles queued reads on shutdown without starting them", async () => {
+  const { home, id } = await fixture();
+  const inventory = new WorkspaceInventory(false);
+  const job = { dir: path.join(home, "clones", id, "dev-1"), instance: "dev#1" };
+  const queued = inventory.scan([job], false);
+  await inventory.close();
+  expect(await queued).toEqual([null]);
+  expect(await inventory.scan([job], false)).toEqual([null]);
 });
 
 it("starts both inventory reads without waiting for the other library to finish", async () => {

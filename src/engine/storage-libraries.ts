@@ -112,9 +112,8 @@ export class StorageLibraries {
 
   stop() {
     this.stopped = true;
-    this.inventory.close();
     clearInterval(this.timer);
-    return Promise.all([this.running, this.batch.stop()]);
+    return Promise.all([this.running, this.batch.stop(), this.inventory.close()]);
   }
 
   async scan(reuseMeasurements = false) {

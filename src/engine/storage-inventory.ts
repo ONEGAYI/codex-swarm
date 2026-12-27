@@ -6,6 +6,7 @@ import { inspectWorkspace, type CacheEntry } from "./storage-cache.js";
 
 type Job = { dir: string; instance: string };
 type Reading = { bytes: number; caches: CacheEntry[] };
+type Task = { job: Job; resolve: (value: Reading | null) => void };
 
 // Only aggregate directory metadata crosses this boundary. No SQLite handles,
 // host methods, plan tokens or mutation callbacks are available to a scanner.
@@ -24,8 +25,7 @@ if (parentPort && workerData === "swarm-inventory") {
 
 // Small lists are faster in-process. Large lists distribute synchronous file
 // stats across a bounded group of short-lived readers, not the MCP event loop.
-async function measure(jobs: Job[]) {
-  const results: (Reading | null)[] = [];
+async function measure(jobs: Task[], stopped: () => boolean) {
   const count = Math.min(14, os.availableParallelism() - 2, jobs.length);
   let cursor = 0;
   const threaded = jobs.length >= 12 && count > 1 && import.meta.url.endsWith(".js");
@@ -33,14 +33,18 @@ async function measure(jobs: Job[]) {
     let worker: Worker | undefined;
     try {
       while (cursor < jobs.length) {
-        const index = cursor++;
-        const job = jobs[index]!;
+        const task = jobs[cursor++]!;
+        if (stopped()) {
+          task.resolve(null);
+          continue;
+        }
+        const { job } = task;
         if (threaded) {
           try {
             worker ??= new Worker(new URL(import.meta.url), {
               workerData: "swarm-inventory", execArgv: [], env: {}, resourceLimits: { maxOldGenerationSizeMb: 96 }
             });
-            results[index] = await new Promise<Reading | null>((resolve, reject) => {
+            const result = await new Promise<Reading | null>((resolve, reject) => {
               const onExit = () => reject(Error("Inventory reader stopped"));
               worker!.once("exit", onExit);
               worker!.once("error", reject);
@@ -51,20 +55,20 @@ async function measure(jobs: Job[]) {
               });
               worker!.postMessage(job);
             });
+            task.resolve(result);
             continue;
           } catch {
             await worker?.terminate();
             worker = undefined;
           }
         }
-        results[index] = await read(job);
+        task.resolve(stopped() ? null : await read(job));
       }
     } finally {
       await worker?.terminate();
     }
   }
   await Promise.all(Array.from({ length: threaded ? count : Math.min(2, jobs.length) }, drain));
-  return results;
 }
 
 // Display-only snapshots. A watcher must be live before measuring; a changed
@@ -73,8 +77,8 @@ async function measure(jobs: Job[]) {
 export class WorkspaceInventory {
   constructor(private readonly watchChanges = true) {}
   private readonly active = new Map<string, Promise<Reading | null>>();
-  private readonly queue: { job: Job; resolve: (value: Reading | null) => void }[] = [];
-  private draining = false;
+  private readonly queue: Task[] = [];
+  private draining?: Promise<void>;
   private closed = false;
   private readonly groups = new Map<string, {
     watcher: fs.FSWatcher;
@@ -116,16 +120,16 @@ export class WorkspaceInventory {
 
   // Both libraries enqueue synchronously and share the same concurrency cap.
   private async drain() {
-    while (this.queue.length) {
-      const batch = this.queue.splice(0);
-      const results = await measure(batch.map(item => item.job));
-      batch.forEach(({ resolve }, i) => resolve(results[i] ?? null));
+    try {
+      while (this.queue.length) await measure(this.queue.splice(0), () => this.closed);
+    } finally {
+      this.draining = undefined;
     }
-    this.draining = false;
   }
 
   scan(jobs: Job[], reuse: boolean) {
     return Promise.all(jobs.map(job => {
+      if (this.closed) return null;
       const { dir } = job;
       const entries = this.watch(dir)?.entries;
       const prior = reuse && entries?.get(dir);
@@ -143,21 +147,20 @@ export class WorkspaceInventory {
         return result;
       });
       this.active.set(dir, pending);
-      if (!this.draining) {
-        this.draining = true;
-        queueMicrotask(() => void this.drain());
-      }
+      this.draining ??= Promise.resolve().then(() => this.drain());
       return pending;
     }));
   }
 
-  close() {
+  async close() {
     this.closed = true;
+    for (const task of this.queue.splice(0)) task.resolve(null);
     this.active.clear();
     for (const group of this.groups.values()) {
       group.watcher.close();
       clearTimeout(group.timer);
     }
     this.groups.clear();
+    await this.draining;
   }
 }
