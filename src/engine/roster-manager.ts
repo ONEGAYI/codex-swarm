@@ -1379,11 +1379,24 @@ export class RosterManager {
         killTasks.set(member.instanceId, Promise.resolve().then(() => kill(member)));
       }
       const results = await Promise.allSettled(killTasks.values());
-      for (const result of results) if (result.status === "rejected") throw result.reason;
       const killedOut = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
 
       if (this.deps.wakeups.countWorkingWorkers(swarm.swarmId) === 0) {
         this.deps.wakeups.signal(swarm.swarmId);
+      }
+      const members = [...orderedMap.values()];
+      const failures = results.flatMap((result, i) => {
+        if (result.status === "fulfilled") return [];
+        const member = members[i]!;
+        const error = isSwarmError(result.reason) ? result.reason :
+          new SwarmError("APP_SERVER_RPC_ERROR", result.reason instanceof Error ? result.reason.message : "停止成员失败");
+        return [{ instance_id: member.instanceId, thread_id: member.threadId, ...error.toPayload() }];
+      });
+      const first = failures[0];
+      if (first) {
+        const message = members.length === 1 ? first.message :
+          "已停止 " + killedOut.length + " 个成员，失败 " + failures.length + " 个。首项：" + first.message;
+        throw new SwarmError(first.error_code, message, { ...first.details, killed: killedOut, failures });
       }
       return { status: "killed", killed: killedOut };
     });
@@ -1576,6 +1589,8 @@ export class RosterManager {
       );
     }
 
+    // Do not remove history first if the workspace is already known to be blocked.
+    await this.deps.workspaces.preflightSwarmCleanup?.(swarmId, swarm.repoRoot);
     let deletedThreads = 0;
     const templateId = swarm.workerTemplateThreadId;
     // Attached forks must be removed before their sources.

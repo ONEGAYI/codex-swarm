@@ -362,6 +362,21 @@ try {
     assert.ok(fs.existsSync(path.join(dir, "node_modules", "local", "index.js")));
     assert.equal(fs.readFileSync(path.join(dir, "result"), "utf8"), "keep");
   }
+  // A separate locked worktree shares the same team as the removable clone.
+  const repo = path.join(home, "editor");
+  const locked = path.join(home, "worktrees", "beta", "locked-1");
+  const git = (...args) => execFileSync("git", ["-C", repo, ...args], { windowsHide: true });
+  git("init", "-q");
+  git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+  git("worktree", "add", "-q", "-b", "swarm/beta/locked-1", locked);
+  git("worktree", "lock", locked);
+  store.setSwarmStatus("beta", "ACTIVE");
+  store.addMember({
+    swarmId: "beta", logicalName: "locked", threadId: "thread-locked", parentInstanceId: "coordinator#1",
+    runState: "stopped", model: "offline", sandboxMode: "workspace-write", workspaceMode: "share",
+    gitBranch: "swarm/beta/locked-1", workspacePath: locked
+  });
+  store.setSwarmStatus("beta", "COMPLETED");
   await all();
   await app.getByLabel("批量删除").selectOption("workspace");
   await show("删除预览");
@@ -396,6 +411,11 @@ try {
   await show("删除预览");
   assert.equal(await app.getByText(deadlineText).count(), 1);
   await snap("pending-deadline");
+  await show("已跳过 locked#1");
+  await show("会话：thread-locked");
+  await show("Git 工作树已锁定");
+  await app.getByText("已跳过 locked#1", { exact: false }).scrollIntoViewIfNeeded();
+  await snap("locked-worktree");
   const discard = app.getByRole("checkbox", { name: "确认丢弃独立目录" });
   await discard.check();
   const replacement = await stage("alpha");
@@ -412,6 +432,7 @@ try {
   await confirm.click();
   await show("成功 1");
   assert.ok(!fs.existsSync(path.join(home, "clones", "alpha", "dev-1")));
+  assert.ok(fs.existsSync(path.join(locked, ".git")));
   assert.equal(fs.readFileSync(path.join(home, "clones", "beta", "dev-1", "result"), "utf8"), "keep");
   assert.equal(store.getSwarm("active").status, "ACTIVE");
   // A long list should not resize the outer chat or conceal the first row.

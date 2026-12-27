@@ -219,7 +219,8 @@ export function storageView(root, call, back) {
   function report(results, progress) {
     const box = node("div", "", "result");
     const count = (status) => results.filter((r) => r.status === status).length;
-    const teamCounts = "成功 " + count("ok") + " · 跳过 " + count("skipped") + " · 失败 " + count("failed");
+    const teamCounts = "成功 " + count("ok") + (count("partial") ? " · 部分完成 " + count("partial") : "") +
+      " · 跳过 " + count("skipped") + " · 失败 " + count("failed");
     if (progress) {
       box.append(
         node("small", time(progress.finishedAt) + " 清理结束 · 团队：" + teamCounts),
@@ -956,6 +957,15 @@ export function storageView(root, call, back) {
           node("code", entry.dir)
         );
       for (const msg of plan.cacheSkips) list.append(node("p", "跳过 " + msg, "hint"));
+      for (const skip of plan.workspaceSkips ?? []) {
+        const block = node("section", "", "blocked");
+        block.append(node("b", "已跳过 " + skip.instance + " · 保留整个工作区", "warning"));
+        if (skip.threadId) block.append(node("small", "会话：" + skip.threadId));
+        for (const issue of skip.issues) block.append(
+          node("b", issue.reason), node("code", issue.path), node("p", issue.suggestion, "hint")
+        );
+        list.append(block);
+      }
       for (const w of plan.workspaces) {
         list.append(
           node("b", w.instance + " · " + w.files + " 个文件 · " + format(w.bytes)),

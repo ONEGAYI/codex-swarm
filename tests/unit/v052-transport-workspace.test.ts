@@ -27,6 +27,7 @@ import { canonicalizePath, deriveOwnedWritableRoots, hasPathTraversal } from "..
 import { SwarmStore } from "../../src/store/swarm-store.js";
 
 class MockAppServer implements IAppServerClient {
+  public shellPolicy?: { set?: Record<string, string> };
   public readonly calls: Array<{ method: string; params: unknown }> = [];
   public readonly threads: Array<{ id: string; cwd: string; source: string; turns?: unknown[] }> = [];
   public failForkNoRolloutForThread = new Set<string>();
@@ -54,7 +55,7 @@ class MockAppServer implements IAppServerClient {
     const p = (params ?? {}) as Record<string, unknown>;
 
     if (method === "config/read") {
-      return { config: { mcp_servers: { swarm: {} }, plugins: {} } } as TResponse;
+      return { config: { mcp_servers: { swarm: {} }, plugins: {}, shell_environment_policy: this.shellPolicy } } as TResponse;
     }
     if (method === "model/list") {
       return { data: [{ id: "gpt-5.4", isDefault: true }] } as TResponse;
@@ -143,7 +144,7 @@ class StubWorkspaceManager implements IWorkspaceManager {
   public async prepareWorkspace(params: { baseCwd: string }): Promise<{ workspacePath: string; gitBranch: string | null }> {
     return { workspacePath: params.baseCwd, gitBranch: null };
   }
-  public async inspectAndArchiveBeforeKill() {
+  public async inspectAndArchiveBeforeKill(_params: { instanceId: string }) {
     return { dirtyFiles: [], unmergedCount: 0, archiveRef: null, workspaceRemoved: false };
   }
   public async mergeWorkspace(): Promise<never> {
@@ -194,10 +195,75 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     await manager.shutdown();
     store.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe("Windows JVM performance directory prevention", () => {
+    const key = "shell_environment_policy.set.JAVA_TOOL_OPTIONS";
+    const commands = (method: string) => appServer.calls.filter(c => c.method === method)
+      .map(c => (c.params as { config: Record<string, unknown> }).config);
+    beforeEach(() => {
+      for (const name of ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"]) vi.stubEnv(name, undefined);
+    });
+
+    it.each(["share", "branch", "inherit"] as const)("scopes %s settings to fork and resume", async workspace => {
+      const result = await manager.handleSwarmTool(coordCaller, {
+        action: "add", name: "builder", workspace, brief: "Run the build"
+      });
+      if (!("added" in result)) throw Error("expected worker");
+      const team = store.getSwarm(result.swarm_id)!;
+      const member = store.getActiveMemberByName(team.swarmId, "builder")!;
+      await new WorkerTransport(appServer, store, async () => "coord-A").resume(team, member);
+      expect(commands("thread/start")[0]?.[key]).toBeUndefined();
+      const expected = process.platform === "win32" && workspace !== "inherit"
+        ? "-XX:+PerfDisableSharedMem" : undefined;
+      for (const method of ["thread/fork", "thread/resume"]) {
+        const [config] = commands(method);
+        expect(config![key]).toBe(expected);
+        expect(config!["shell_environment_policy.set.TEMP"]).toBeUndefined();
+        expect(config!["shell_environment_policy.set.TMP"]).toBeUndefined();
+      }
+      expect(process.env.JAVA_TOOL_OPTIONS).toBeUndefined();
+    });
+
+    it.each(["host", "policy", "explicit-perf", "config-error"])("respects %s JVM settings", async source => {
+      if (source === "host") vi.stubEnv("JAVA_TOOL_OPTIONS", "-Dtest.keep=1");
+      if (source === "policy") appServer.shellPolicy = { set: { Java_Tool_Options: "-Dtest.keep=1" } };
+      if (source === "explicit-perf") appServer.shellPolicy = { set: { _JAVA_OPTIONS: "-XX:-PerfDisableSharedMem" } };
+      if (source === "config-error") appServer.delayRpcMethod.set("config/read", async () => { throw Error("offline"); });
+      await manager.handleSwarmTool(coordCaller, {
+        action: "add", name: "builder", workspace: "share", brief: "Build"
+      });
+      const [config] = commands("thread/fork");
+      expect(config![key]).toBeUndefined();
+      expect(JSON.stringify(config)).not.toContain("test.keep");
+    });
+  });
+
+  it("reports every blocked worker and all successful siblings on a mixed kill", async () => {
+    const team = await manager.handleSwarmTool(coordCaller, {
+      action: "add", workspace: "branch", name: "builder", n: 3, brief: "Build"
+    });
+    if (!("added" in team)) throw Error("expected workers");
+    vi.spyOn(workspaces, "inspectAndArchiveBeforeKill").mockImplementation(async ({ instanceId }) => {
+      if (instanceId !== "builder-2#1")
+        throw new SwarmError("PERMISSION_DENIED", "目录被占用", { path: instanceId, suggestion: "关闭程序" });
+      return { dirtyFiles: [], unmergedCount: 0, archiveRef: null, workspaceRemoved: true };
+    });
+    await expect(manager.handleSwarmTool(coordCaller, { action: "kill", all_workers: true }))
+      .rejects.toMatchObject({ code: "PERMISSION_DENIED", details: {
+        killed: [expect.objectContaining({ instance_id: "builder-2#1" })],
+        failures: [
+          expect.objectContaining({ instance_id:"builder-1#1", thread_id: team.added[0]!.thread_id }),
+          expect.objectContaining({ instance_id:"builder-3#1", thread_id: team.added[2]!.thread_id })
+        ]
+      }});
+    expect(store.getActiveMemberByName(team.swarm_id, "builder-1")?.runState).toBe("stopped");
+    expect(store.getActiveMemberByName(team.swarm_id, "builder-2")).toBeNull();
   });
 
   it.runIf(process.platform === "win32")(
@@ -319,9 +385,9 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
       fs.symlinkSync(outside, path.join(repoDir, "linked"), "junction");
       let reclaimed = false;
       const cleanup = workspaces.inspectAndArchiveBeforeKill.bind(workspaces);
-      workspaces.inspectAndArchiveBeforeKill = async () => {
+      workspaces.inspectAndArchiveBeforeKill = async (params) => {
         reclaimed = true;
-        return cleanup();
+        return cleanup(params);
       };
       await expect(
         manager.handleSwarmTool(coordCaller, {

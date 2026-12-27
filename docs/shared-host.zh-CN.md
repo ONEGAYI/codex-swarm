@@ -101,6 +101,18 @@ node scripts/check-storage-host.mjs (Get-Command codex).Source
 - **统计与复核**：缓存是工作空间占用的子集。列表中的候选大小不等于可释放量，例如硬链接文件可能仍被包管理器的存储库引用。预览和执行分别核对会话、路径及 Git 忽略规则；包含受跟踪文件、未忽略文件或嵌套仓库时跳过。按清单移除整个缓存子目录，保留工作空间其余内容。
 - **Agent**：`swarm_manage` 的 `list` 提供 `cacheBytes`、`cacheByKind` 和各团队的 `caches`。例如 `{"action":"preview_delete","scope":"cache","cacheKind":"rust","targets":[{"library":"current","id":"团队 ID"}]}`，`cacheKind` 可取 `rust` 或 `node`，不填则两类都预览。不能传入任意路径，执行仍由用户在原聊天侧栏确认。
 
+### 清理受阻时怎么办
+
+选择「工作空间」时，Windows 会在删除前检查目录和文件是否允许删除，且不进入链接指向的目录。每个受阻副本最多列出 8 条问题及路径。核对成员与会话后，可只确认清单内其他副本。结果显示「部分完成」时，先看跳过的项目，处理原因后重新预览。「完整清理」有工作区受阻时不签发该团队的确认凭证，保留登记和会话。
+
+- **文件或目录被占用**：关闭使用该路径的程序、后台构建服务或终端，重新预览。预检不能保证操作期间不会出现新占用。
+- **没有删除权限**：请由目录所有者核对具体项目。Swarm 不接管所有权，不修改权限，不自动清理旧残留。
+- **Git 工作树已锁定**：先查明锁定原因。Git 拒绝移除时不会退回递归删除。批量停止失败时，查看错误详情中的 `killed` 和 `failures`，不必重复停止已经成功的成员。
+
+Windows 的 `share` 和 `branch` 成员在新建和恢复时默认仅为成员命令设置 `JAVA_TOOL_OPTIONS=-XX:+PerfDisableSharedMem`，避免 HotSpot 在临时目录创建由沙箱账号保护的 `hsperfdata_*`。需要依赖共享性能数据的监控工具时，请显式配置 JVM 选项。宿主环境或已读取的 shell 配置中存在 `JAVA_TOOL_OPTIONS`、`JDK_JAVA_OPTIONS`、`_JAVA_OPTIONS` 时不覆盖；读取配置失败时也不注入。尽量保留宿主提供的临时目录，避免把进程临时文件定向到源码树。
+
+本机安装 JDK 后，可运行 `node scripts/check-worker-settings.mjs (Get-Command codex).Source --java`，使用临时 Git 仓库和本机回环响应验证新建、恢复、启动 Java 和移除测试副本。
+
 ### 手动清理范围
 
 疑似残留只列出未登记的工作目录和可从目录关联的附属线程，不提供删除按钮。
