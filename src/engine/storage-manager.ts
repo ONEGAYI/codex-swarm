@@ -4,10 +4,10 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import fs from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { isPathWithinRoots } from "../shared/paths.js";
+import { anyPathWithinRoot, isPathWithinRoots } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
 import type { IAppServerClient, MemberRecord, SwarmRecord } from "../shared/contracts.js";
-import { getSwarmPaths } from "../shared/constants.js";
+import { CLEANUP_PREVIEW_TTL_MS, getSwarmPaths } from "../shared/constants.js";
 import { disconnectBlock } from "./storage-recovery.js";
 import { ArchiveReview, ThreadNotIdle, DAY, lastActivity, memberBlocks } from "./storage-archive.js";
 import { HistoryRepair, repairCandidate } from "./storage-repair.js";
@@ -240,19 +240,8 @@ export class StorageManager {
     return { team, members, workers: members.filter((m) => m.role === "worker") };
   }
   private assertExclusive(id: string, dir: string) {
-    for (const db of this.stores())
-      for (const team of db.listSwarms(true)) {
-        const paths = [
-          team.cwd,
-          team.repoRoot,
-          ...db
-            .listMembers(team.swarmId, { includeKilled: true })
-            .filter((m) => db !== this.store || team.swarmId !== id || m.workspaceMode === "inherit")
-            .map((m) => m.workspacePath)
-        ];
-        if (paths.some((p) => p && isPathWithinRoots(p, [dir])))
-          throw Error("其他团队或共享项目仍在使用此目录");
-      }
+    const paths = this.stores().flatMap((db) => db.workspaceReferences(db === this.store ? id : null));
+    if (anyPathWithinRoot(new Set(paths), dir)) throw Error("其他团队或共享项目仍在使用此目录");
   }
   private index() {
     const file = path.join(this.codexHome, "state_5.sqlite");
@@ -504,21 +493,29 @@ export class StorageManager {
     const threads: ThreadTarget[] = [];
     const { caches, cacheSkips } =
       scope === "cache" ? await this.cachePlan(id, workers, cacheKind) : { caches: [], cacheSkips: [] };
-    if (scope === "workspace" || scope === "all")
-      for (const m of workers) {
+    if (scope === "workspace" || scope === "all") {
+      const inspect = async (m: MemberRecord) => {
         if (scope === "workspace" && m.threadId && m.workspaceMode !== "inherit")
           await this.readIdle(m.threadId);
         const target = workspaceTarget(this.home, team, m);
-        if (!target) continue;
+        if (!target) return;
         this.assertExclusive(id, target.dir);
-        risks.push({ member: m.instanceId, warnings: await workspaceRisks(target) });
-        workspaces.push({
-          ...target,
-          ...(await measure(target.dir)),
-          instance: m.instanceId,
-          threadId: m.threadId
-        });
+        const warnings = await workspaceRisks(target);
+        const workspace = { ...target, ...(await measure(target.dir)), instance: m.instanceId, threadId: m.threadId };
+        return { risk: { member: m.instanceId, warnings }, workspace };
+      };
+      // Only read-only preflight overlaps. Keep the original member order in
+      // the manifest and leave last-moment checks and removals sequential.
+      for (let i = 0; i < workers.length; i += 4) {
+        const group = await Promise.allSettled(workers.slice(i, i + 4).map(inspect));
+        for (const result of group) {
+          if (result.status === "rejected") throw result.reason;
+          if (!result.value) continue;
+          risks.push(result.value.risk);
+          workspaces.push(result.value.workspace);
+        }
       }
+    }
     if (scope === "history" || scope === "all") {
       const ids = this.store.listWorkerThreadIdsForCleanup(id);
       const template = team.workerTemplateThreadId;
@@ -582,8 +579,9 @@ export class StorageManager {
     const token = randomUUID();
     for (const [key, t] of this.tickets)
       if (t.expires <= Date.now() || t.owner === owner) this.tickets.delete(key);
-    this.tickets.set(token, { owner, plan, expires: Date.now() + 120000 });
-    return { ...plan, token };
+    const expires = Date.now() + CLEANUP_PREVIEW_TTL_MS;
+    this.tickets.set(token, { owner, plan, expires });
+    return { ...plan, token, expires };
   }
   async confirm(owner: string, token: string, discardWorkspaces = false) {
     const lost = this.recovery.get(token);

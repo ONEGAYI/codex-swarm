@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CLEANUP_PREVIEW_TTL_MS } from "../shared/constants.js";
 import type { Library } from "./storage-libraries.js";
 import type { CleanupItem, Plan, Scope, StorageManager } from "./storage-manager.js";
 import type { CacheKind } from "./storage-cache.js";
@@ -92,7 +93,7 @@ export class StorageBatch {
         skipped.push({ ...target, status: "skipped", reason: message(e), ...(observed ? { observed } : {}) });
       }
     }
-    const manifest = { plans, skipped, scope, expires: Date.now() + 120000 };
+    const manifest = { plans, skipped, scope, expires: Date.now() + CLEANUP_PREVIEW_TTL_MS };
     if (plans.length) this.tickets.set(owner, { ...manifest, batchToken: randomUUID() });
     return manifest;
   }

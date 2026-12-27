@@ -3,6 +3,10 @@ export function storageView(root, call, back) {
   const set = (id, value) => (el(id).textContent = value);
   const time = (ms) =>
     new Date(ms).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const deadline = (ms) =>
+    "有效至 " + new Date(ms).toLocaleString("zh-CN", {
+      month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
+    });
   function node(tag, text, cls = "") {
     const n = document.createElement(tag);
     n.className = cls;
@@ -10,6 +14,30 @@ export function storageView(root, call, back) {
     return n;
   }
   const storage = el("storage");
+  // One in-flight read per visible panel. A reply for a previous screen must
+  // never redraw the list or change the manifest under a confirmation button.
+  let pendingView, polling = false;
+  async function syncPending() {
+    const view = pendingView;
+    if (!view || polling || busy || document.hidden || root.host.hidden || !view.slot.isConnected) return;
+    polling = true;
+    try {
+      const { pending, unchanged } = await call("swarm_storage", {
+        pendingOnly: true, batchToken: view.token
+      });
+      if (view !== pendingView || !view.slot.isConnected || unchanged || pending === undefined) return;
+      if (pending?.batchToken === view.token) return;
+      view.token = pending?.batchToken;
+      view.update(pending);
+    } catch {
+      // Keep the last view through a transient read failure. Execution still
+      // checks the exact token, expiry and current targets on the server.
+    } finally {
+      polling = false;
+    }
+  }
+  setInterval(syncPending, 2000);
+  document.addEventListener("visibilitychange", syncPending);
   let inventory,
     project = "",
     library = "",
@@ -120,6 +148,7 @@ export function storageView(root, call, back) {
 
   async function request(name = "swarm_storage", args = {}) {
     if (busy) return;
+    pendingView = null;
     busy = true;
     el("refresh").disabled = el("back").disabled = true;
     const deleting = name === "swarm_cleanup" && args.batchToken;
@@ -279,14 +308,20 @@ export function storageView(root, call, back) {
       storage.append(node("p", "当前聊天仍连接旧版服务。重启 Codex 后，历史状态就不再限制手动归档。", "hint"));
     if (inventory.warning) storage.append(node("p", inventory.warning, "warning"));
     if (receipt) storage.append(receipt);
-    if (inventory.pending)
-      storage.append(
-        button(
-          "查看待确认清单 · " + inventory.pending.plans.length + " 个团队",
-          () => drawPreview(inventory.pending),
-          "action primary"
-        )
+    const slot = row();
+    slot.classList.add("pending");
+    storage.append(slot);
+    const update = (pending) => {
+      inventory.pending = pending;
+      slot.replaceChildren();
+      if (pending) slot.append(
+        button("查看待确认清单 · " + pending.plans.length + " 个团队",
+          () => drawPreview(pending), "action primary"),
+        node("small", deadline(pending.expires))
       );
+    };
+    pendingView = { slot, token: inventory.pending?.batchToken, update };
+    update(inventory.pending);
     storage.append(
       row(
         node("div", format(total), "total"),
@@ -856,7 +891,9 @@ export function storageView(root, call, back) {
   }
 
   function drawPreview(batch) {
-    const cancel = () => request("swarm_storage", { cancelBatch: true });
+    const cancel = () => batch.batchToken
+      ? request("swarm_storage", { cancelBatch: true, batchToken: batch.batchToken })
+      : request();
     const cacheOnly = batch.scope === "cache";
     const total = batch.plans.reduce((sum, p) => sum + p.bytes, 0);
     const excluded = batch.skipped.reduce((n, item) => n + (item.observed?.bytes ?? 0), 0);
@@ -884,6 +921,8 @@ export function storageView(root, call, back) {
         "hint"
       )
     );
+    const validity = node("p", "清单" + deadline(batch.expires), "hint");
+    if (batch.batchToken) storage.append(validity);
     const note =
       batch.scope === "all"
         ? "同时删除团队看板、计划与消息。"
@@ -972,14 +1011,21 @@ export function storageView(root, call, back) {
         confirm.disabled = !discard.checked;
       };
     }
-    storage.append(
-      node(
-        "p",
-        "删除无法撤销。确认有效至 " + new Date(batch.expires).toLocaleTimeString("zh-CN") + "。",
-        "hint"
-      ),
-      row(button("取消", cancel), confirm)
-    );
+    const noteAtAction = node("p", "删除无法撤销。", "hint");
+    storage.append(noteAtAction, row(button("取消", cancel), confirm));
+    pendingView = {
+      slot: validity,
+      token: batch.batchToken,
+      update(pending) {
+        confirm.disabled = discard.disabled = true;
+        discard.checked = false;
+        discard.onchange = null;
+        validity.textContent = pending ? "清单已更新，请重新核对。" : "清单已失效，请重新预览。";
+        validity.className = "warning";
+        noteAtAction.textContent = validity.textContent;
+        if (pending) validity.append(button("查看新清单", () => drawPreview(pending), "action primary"));
+      }
+    };
   }
 
   el("refresh").onclick = () => request();

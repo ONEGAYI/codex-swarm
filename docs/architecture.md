@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.0`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.1`).
 
 ---
 
@@ -98,7 +98,9 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 
 MCP startup and hourly sweeps share the panel's archive assessment. Historical member labels do not establish liveness. A missing coordinator registration or unloaded thread restricts unattended archival only. Manual archival checks service ownership, outstanding turns, host activity and explicit retention. The final SQLite transaction rechecks the snapshot before closing a disconnected registration or archiving a completed team. No automatic path deletes data or archives Codex chats.
 
-`swarm_manage` prepares manifests; only the panel receives the one-use confirmation token scoped to its connection and thread. Cache-only cleanup can target disconnected registrations without ending them. It rechecks the service before each removal. Workspace, history and full deletion still require a completed or archived team.
+`swarm_manage` prepares manifests; only the panel receives the one-use confirmation token scoped to its connection and thread. Single and batch cleanup previews expire 12 hours after generation. Reading a pending manifest does not renew it. Cache-only cleanup can target disconnected registrations without ending them. It rechecks the service before each removal. Workspace, history and full deletion still require a completed or archived team.
+
+The visible storage view checks `swarm_storage` with `pendingOnly: true` every two seconds. A matching `batchToken` avoids retransmitting the manifest. A new token invalidates an open confirmation without replacing its contents. When cancelling, the panel supplies the displayed token so a newer batch survives. Directory reads and independent workspace preflights run in bounded groups. Ownership queries read distinct registered paths from both stores at each check. Final validations and writes remain sequential.
 
 With `track: true`, the panel submits the batch once via `swarm_cleanup` and reads the progress of that job via `swarm_storage`. A progress ID grants no write access. State is scoped to the same connection and thread. A remounted panel can reattach using `progress: "latest"`. Only verified removals count as completed; failed and skipped items are accounted for separately. The latest receipt expires after ten minutes or when superseded. Shutdown waits for accepted work before closing the app server and databases.
 

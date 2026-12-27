@@ -403,7 +403,79 @@ it("re-reads the activity clock for every candidate after a slow host check", as
   expect(current.getSwarm("second")?.status).toBe("COMPLETED");
 });
 
-it("does not revive a deletion ticket after protection is toggled; stale batches expire", async () => {
+it("checks independent workspace candidates concurrently and preserves manifest order", async () => {
+  const { id, current, call, home, test } = await fixture();
+  const dir = path.join(home, "clones", id, "extra-1");
+  fs.mkdirSync(dir);
+  current.addMember({
+    swarmId: id, logicalName: "extra", parentInstanceId: "coordinator#1", threadId: "extra-worker",
+    model: "mock", sandboxMode: "workspace-write", workspaceMode: "branch", workspacePath: dir,
+    gitBranch: "swarm/" + id + "/extra-1", runState: "stopped", nowMs: 3
+  });
+  finish(current, id, 5);
+  let active = 0, peak = 0;
+  test.onRead = () => {
+    peak = Math.max(peak, ++active);
+    queueMicrotask(() => active--);
+  };
+  const plan = await call("swarm_storage", { library: "current", id, scope: "workspace" });
+  expect(plan.workspaces.map((w: { instance: string }) => w.instance)).toEqual(["dev#1", "extra#1"]);
+  expect(peak).toBe(2);
+});
+
+it("syncs pending previews without rescanning, leaking across chats or cancelling a replacement", async () => {
+  const { id, current, call, lib } = await fixture();
+  finish(current, id, 1);
+  const scan = vi.spyOn(lib, "scan");
+  const stage = () => call("swarm_manage", {
+    action: "preview_delete", scope: "workspace", targets: [{ library: "current", id }]
+  });
+  const poll = (batchToken?: string, who?: string) =>
+    call("swarm_storage", { pendingOnly: true, batchToken }, who);
+  expect(await poll()).toEqual({ pending: null });
+  await stage();
+  const { pending: first } = await poll();
+  expect(first.plans[0].id).toBe(id);
+  expect(await poll(first.batchToken)).toEqual({ unchanged: true });
+  expect(await poll(first.batchToken, "other-chat")).toEqual({ pending: null });
+  await stage();
+  const { pending: second } = await poll(first.batchToken);
+  expect(second.batchToken).not.toBe(first.batchToken);
+  await call("swarm_storage", { cancelBatch: true, batchToken: first.batchToken });
+  expect(await poll(second.batchToken)).toEqual({ unchanged: true });
+  await call("swarm_storage", { cancelBatch: true, batchToken: second.batchToken });
+  expect(await poll(second.batchToken)).toEqual({ pending: null });
+  expect(scan).not.toHaveBeenCalled();
+});
+
+it.each(["agent", "single"])("keeps %s cleanup previews valid for exactly 12 hours", async (source) => {
+  const { id, current, call, home } = await fixture();
+  finish(current, id, 1);
+  const started = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+  try {
+    const library = "current";
+    const preview = source === "agent"
+      ? await call("swarm_manage", { action: "preview_delete", scope: "workspace", targets: [{ id, library }] })
+      : await call("swarm_storage", { library, id, scope: "workspace" });
+    const expires = started + 12 * 60 * 60 * 1000;
+    expect(preview.expires).toBe(expires);
+    clock.mockReturnValue(expires - 1);
+    const ticket = source === "agent" ? (await call("swarm_storage", {})).pending : preview;
+    expect(ticket.expires).toBe(expires);
+    const params = source === "agent" ? { batchToken: ticket.batchToken } : { library, token: ticket.token };
+    // Reaching the separate discard check proves the original ticket is still valid.
+    await expect(call("swarm_cleanup", params)).rejects.toThrow(/丢弃/);
+    clock.mockReturnValue(expires);
+    await expect(call("swarm_cleanup", { ...params, discardWorkspaces: true })).rejects.toThrow(/失效/);
+    expect((await call("swarm_storage", {})).pending).toBeFalsy();
+    expect(fs.existsSync(path.join(home, "clones", id, "dev-1", "changes"))).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("does not revive a deletion ticket after protection is toggled", async () => {
   const { id, current, call } = await fixture();
   finish(current, id, 1);
   const targets = [{ id, library: "current" }];
@@ -412,13 +484,6 @@ it("does not revive a deletion ticket after protection is toggled; stale batches
   const token = await preview();
   for (const days of [7, 0]) await call("swarm_manage", { action: "protect", targets, days });
   await expect(commit(token)).rejects.toThrow(/失效/);
-  const next = await preview();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120001);
-  try {
-    await expect(commit(next)).rejects.toThrow(/失效/);
-  } finally {
-    clock.mockRestore();
-  }
 });
 
 it("can archive without deleting or even reading a dirty workspace; reports partial batches", async () => {

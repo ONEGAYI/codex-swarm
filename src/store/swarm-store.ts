@@ -919,6 +919,17 @@ export class SwarmStore {
     ).all(swarmId).map((row) => String(row.thread_id));
   }
 
+  // Read the current references in one statement, including killed members
+  // and archived teams. Only this library's own independent copies are exempt.
+  public workspaceReferences(owner: string | null): string[] {
+    return this.db.prepare(`
+      SELECT cwd AS location FROM swarms
+      UNION SELECT repo_root FROM swarms WHERE repo_root IS NOT NULL
+      UNION SELECT workspace_path FROM members
+        WHERE ? IS NULL OR swarm_id <> ? OR workspace_mode = 'inherit'
+    `).all(owner, owner).map((row) => String(row.location));
+  }
+
   public listDescendants(swarmId: string, ancestorInstanceId: string, { onlyAlive = false } = {}): MemberRecord[] {
     const members = this.listMembers(swarmId);
     const descendants = members.filter((m) => m.parentInstanceId === ancestorInstanceId);

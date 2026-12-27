@@ -58,8 +58,7 @@ export async function inspectWorkspace(root: string, instance?: string) {
   const pending: { dir: string; cache?: CacheEntry; discover: boolean }[] = [
     { dir: root, discover: !!instance }
   ];
-  while (pending.length) {
-    const item = pending.pop()!;
+  async function visit(item: (typeof pending)[number]) {
     let { cache, discover } = item;
     const { dir } = item;
     const st = fs.lstatSync(dir);
@@ -108,6 +107,12 @@ export async function inspectWorkspace(root: string, instance?: string) {
         }
       }
     }
+  }
+  // Overlap independent reads, not writes. Drain the whole group on error
+  // before returning control to a caller that might remove a workspace.
+  while (pending.length) {
+    const results = await Promise.allSettled(pending.splice(-8).map(visit));
+    for (const result of results) if (result.status === "rejected") throw result.reason;
   }
   caches.sort((a, b) => a.dir.localeCompare(b.dir));
   return { bytes, files, caches, lastChange };

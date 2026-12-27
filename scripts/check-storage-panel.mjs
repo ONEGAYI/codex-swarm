@@ -115,6 +115,7 @@ try {
   let showBoard = false;
   let previousService = false;
   let submissions = 0;
+  let scans = 0;
   let loseNextRead = false;
   page.on("pageerror", (e) => errors.push(e.message));
   await page.exposeFunction("rpc", async ({ name, arguments: args }) => {
@@ -135,6 +136,7 @@ try {
     if (name === "swarm_board") return { structuredContent: { empty: true } };
     if (name === "swarm_dashboard") return { structuredContent: { status: "EMPTY" } };
     if (name === "swarm_cleanup" && args.batchToken) submissions++;
+    if (name === "swarm_storage" && !Object.keys(args).length) scans++;
     if (name === "swarm_storage" && args.progress && loseNextRead) {
       loseNextRead = false;
       return { isError: true, content: [{ type: "text", text: "临时连接中断" }] };
@@ -346,14 +348,44 @@ try {
   await snap("delete");
   await click("取消");
   await show("编辑器 · 粘贴预览");
-  const staged = await storageCall(storage, owner, "swarm_manage", {
+  // The agent prepares the manifest after the user opens the list. The entry
+  // must appear without a manual refresh, a scan, or rebuilding list controls.
+  await app.getByRole("searchbox").fill("编辑器");
+  await all();
+  const before = scans;
+  const stage = (id) => storageCall(storage, owner, "swarm_manage", {
     action: "preview_delete",
-    targets: [{ id: "alpha", library: "current" }],
+    targets: [{ id, library: "current" }],
     scope: "workspace"
   });
+  const staged = await stage("beta");
   assert.ok(!staged.isError);
-  await click("刷新存储");
+  const deadline = new Date(staged.structuredContent.expires);
+  const deadlineText = "有效至 " + (deadline.getMonth() + 1) + "月" + deadline.getDate() + "日";
+  await show("查看待确认清单");
+  assert.equal(scans, before);
+  assert.equal(await app.getByRole("searchbox").inputValue(), "编辑器");
+  assert.ok(await app.getByRole("checkbox", { name: "全选当前结果" }).isChecked());
+  assert.ok(await view.evaluate(el => el.scrollTop > 0));
+  assert.equal(await app.getByText(deadlineText).count(), 1);
+  await view.evaluate(el => el.scrollTop = 0);
+  await snap("pending-entry");
   await click("查看待确认清单 · 1 个团队");
+  await show("删除预览");
+  assert.equal(await app.getByText(deadlineText).count(), 1);
+  await snap("pending-deadline");
+  const discard = app.getByRole("checkbox", { name: "确认丢弃独立目录" });
+  await discard.check();
+  const replacement = await stage("alpha");
+  assert.ok(!replacement.isError);
+  await show("查看新清单");
+  await show("编辑器 · 渲染性能");
+  assert.ok(await confirm.isDisabled());
+  assert.equal(scans, before);
+  await click("查看新清单");
+  await show("编辑器 · 粘贴预览");
+  assert.ok(!await discard.isChecked());
+  assert.ok(await confirm.isDisabled());
   await app.getByRole("checkbox", { name: "确认丢弃独立目录" }).check();
   await confirm.click();
   await show("成功 1");
