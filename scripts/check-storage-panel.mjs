@@ -281,6 +281,28 @@ try {
   );
   await click("取消");
   await show("编辑器 · 粘贴预览");
+  // A preview with no eligible targets has no execution token, but should
+  // still receive the next agent handoff without losing the skipped rows.
+  await app.getByRole("searchbox").fill("thread-alpha");
+  await all();
+  store.protectStorage("alpha", -1);
+  await app.getByLabel("批量清理缓存").selectOption("rust");
+  await show("已跳过 · 编辑器 · 粘贴预览");
+  assert.equal(await app.getByText("确认清理缓存", { exact: true }).count(), 0);
+  store.protectStorage("alpha", 0);
+  const skippedScans = scans;
+  const retry = await storageCall(storage, owner, "swarm_manage", {
+    action: "preview_delete", scope: "cache", targets: [{ library: "current", id: "alpha" }]
+  });
+  assert.ok(!retry.isError);
+  await show("查看待确认清单");
+  await show("已跳过 · 编辑器 · 粘贴预览");
+  assert.equal(scans, skippedScans);
+  await click("查看待确认清单 · 1 个团队");
+  await show("确认清理缓存");
+  await click("取消");
+  await show("编辑器 · 粘贴预览");
+  await app.getByRole("searchbox").fill("编辑器");
   store.protectStorage("beta", 0);
   await click("刷新存储");
   await show("编辑器 · 粘贴预览");

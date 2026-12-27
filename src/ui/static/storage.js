@@ -266,6 +266,22 @@ export function storageView(root, call, back) {
     box.append(node("p", "启用旧版策略后会写入旧库。保护期内跳过归档。", "hint"));
     return box;
   }
+  function pendingEntry(initial) {
+    const slot = row();
+    slot.classList.add("pending");
+    const update = (pending) => {
+      inventory.pending = pending;
+      slot.replaceChildren();
+      if (pending) slot.append(
+        button("查看待确认清单 · " + pending.plans.length + " 个团队",
+          () => drawPreview(pending), "action primary"),
+        node("small", deadline(pending.expires))
+      );
+    };
+    pendingView = { slot, token: initial?.batchToken, update };
+    update(initial);
+    return slot;
+  }
   function drawStorage() {
     // Existing chat leases can still be served by a 0.7/0.8.0 process after a
     // local upgrade. Keep its permissions and pending confirmation unchanged.
@@ -308,20 +324,7 @@ export function storageView(root, call, back) {
       storage.append(node("p", "当前聊天仍连接旧版服务。重启 Codex 后，历史状态就不再限制手动归档。", "hint"));
     if (inventory.warning) storage.append(node("p", inventory.warning, "warning"));
     if (receipt) storage.append(receipt);
-    const slot = row();
-    slot.classList.add("pending");
-    storage.append(slot);
-    const update = (pending) => {
-      inventory.pending = pending;
-      slot.replaceChildren();
-      if (pending) slot.append(
-        button("查看待确认清单 · " + pending.plans.length + " 个团队",
-          () => drawPreview(pending), "action primary"),
-        node("small", deadline(pending.expires))
-      );
-    };
-    pendingView = { slot, token: inventory.pending?.batchToken, update };
-    update(inventory.pending);
+    storage.append(pendingEntry(inventory.pending));
     storage.append(
       row(
         node("div", format(total), "total"),
@@ -922,7 +925,7 @@ export function storageView(root, call, back) {
       )
     );
     const validity = node("p", "清单" + deadline(batch.expires), "hint");
-    if (batch.batchToken) storage.append(validity);
+    storage.append(batch.batchToken ? validity : pendingEntry(null));
     const note =
       batch.scope === "all"
         ? "同时删除团队看板、计划与消息。"

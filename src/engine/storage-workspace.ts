@@ -57,19 +57,20 @@ export async function measure(root: string) {
 
 export async function verifyCache(root: string, cache: CacheEntry) {
   const relative = assertCachePath(root, cache);
-  let tracked: string, committed: string, ignored: boolean;
+  const gitError = "无法核验 Git 仓库，请检查独立工作区的 Git 登记";
   try {
     if (!same(await git(root, "rev-parse", "--show-toplevel"), root)) throw Error("wrong root");
-    [tracked, committed, ignored] = await Promise.all([
-      git(root, "--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", relative),
-      git(root, "--literal-pathspecs", "ls-tree", "-z", "--name-only", "HEAD", "--", relative),
-      git(root, "check-ignore", "-q", "--", relative + "/").then(() => true, () => false)
-    ]);
   } catch {
-    throw Error("无法核验 Git 仓库，请检查独立工作区的 Git 登记");
+    throw Error(gitError);
   }
-  if (tracked || committed) throw Error("包含 Git 跟踪或未忽略的文件，请先核对源码");
-  if (!ignored) throw Error("未确认 Git 忽略整个缓存目录，请核对 .gitignore");
+  const [tracked, committed, ignored] = await Promise.allSettled([
+    git(root, "--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", relative),
+    git(root, "--literal-pathspecs", "ls-tree", "-z", "--name-only", "HEAD", "--", relative),
+    git(root, "check-ignore", "-q", "--", relative + "/")
+  ]);
+  if (tracked.status === "rejected" || committed.status === "rejected") throw Error(gitError);
+  if (tracked.value || committed.value) throw Error("包含 Git 跟踪或未忽略的文件，请先核对源码");
+  if (ignored.status === "rejected") throw Error("未确认 Git 忽略整个缓存目录，请核对 .gitignore");
 }
 
 export interface WorkspaceTarget {
