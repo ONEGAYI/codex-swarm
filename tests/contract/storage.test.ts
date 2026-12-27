@@ -257,6 +257,19 @@ it("checks workspace ownership without loading every team's roster", async () =>
   expect(members.mock.calls.some(([id]) => id.startsWith("other-"))).toBe(false);
 });
 
+it("preserves aggregate inventory and nested cache detection in a dedicated scanner", async () => {
+  const { dir } = await setup();
+  cacheFixture(dir);
+  const expected = await inspectWorkspace(dir, "dev#1");
+  const read = vi.spyOn(fs.promises, "readdir");
+  try {
+    expect(await inspectWorkspace(dir, "dev#1", true)).toEqual(expected);
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+  }
+});
+
 it("overlaps bounded directory reads and still counts each file exactly once", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-dir-read-"));
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -474,6 +487,35 @@ function cacheFixture(dir: string) {
   const source = write("ui/src/index.ts", "keep");
   return { write, artifact, picture, store, dependency, source };
 }
+
+it("overlaps cache preflights for independent roots but keeps cache order", async () => {
+  const { dir, store, service, host, swarmId: id } = await setup();
+  cacheFixture(dir);
+  const second = path.join(path.dirname(dir), "sibling-1");
+  fs.cpSync(dir, second, { recursive: true });
+  store.setSwarmStatus(id, "ACTIVE");
+  store.addMember({swarmId: id, logicalName: "sibling", threadId: "sibling",
+    model: "mock", sandboxMode: "workspace-write", workspaceMode: "branch", workspacePath: second,
+    gitBranch: "swarm/" + id + "/sibling-1", parentInstanceId: "coordinator#1", runState: "stopped"});
+  store.setSwarmStatus(id, "COMPLETED");
+  const firstRead = host.request;
+  const seen: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  host.request = async (method, args) => {
+    seen.push(args.threadId);
+    if (args.threadId === "worker") await gate;
+    return firstRead(method, args);
+  };
+  const plan = service.plan(id, "cache", "rust");
+  try {
+    await vi.waitFor(() => expect(seen).toContain("sibling"));
+  } finally {
+    release();
+    await plan;
+  }
+  expect((await plan).caches.map(c => c.instance)).toEqual(["dev#1", "sibling#1"]);
+});
 
 it("tracks real cleanup progress across a blocked host call, partial failure and reconnect", async () => {
   const { swarmId: id, home, store, host, deleted, dir, file } = await setup();

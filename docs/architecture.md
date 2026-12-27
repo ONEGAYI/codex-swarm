@@ -37,6 +37,7 @@ src/
 │   ├── storage-recovery.ts          # Disconnected host checks
 │   ├── storage-repair.ts            # Evidence and one-shot review for stale coordinator flags on closed teams
 │   ├── storage-libraries.ts         # Current and legacy catalogs, scheduling and policy
+│   ├── storage-inventory.ts         # Bounded metadata readers and watched, display-only directory measurements
 │   ├── storage-manager.ts           # Inventory, revisions and cleanup execution
 │   ├── storage-batch.ts             # Chat-scoped previews, per-item cleanup progress and team receipts
 │   ├── storage-cache.ts             # Cargo and Node directory identification
@@ -101,6 +102,8 @@ MCP startup and hourly sweeps share the panel's archive assessment. Historical m
 `swarm_manage` prepares manifests; only the panel receives the one-use confirmation token scoped to its connection and thread. Single and batch cleanup previews expire 12 hours after generation. Reading a pending manifest does not renew it. Cache-only cleanup can target disconnected registrations without ending them. It rechecks the service before each removal. Workspace, history and full deletion still require a completed or archived team.
 
 The visible storage view checks `swarm_storage` with `pendingOnly: true` every two seconds. A matching `batchToken` avoids retransmitting the manifest. A new token invalidates an open confirmation without replacing its contents. When cancelling, the panel supplies the displayed token so a newer batch survives. Directory reads and independent workspace preflights run in bounded groups. Ownership queries read distinct registered paths from both stores at each check. Final validations and writes remain sequential.
+
+Both libraries share up to 14 short-lived Node worker threads for large inventories, reserving two logical CPUs for the host. Concurrent requests can share in-flight measurements. On Windows and macOS, passive panel updates can reuse directory totals for up to one minute while a recursive watcher is active. Notifications, watcher errors, cleanup and timeout invalidate those results. Manual refresh and agent queries request a full scan. Previews and final verification do not consume display measurements.
 
 With `track: true`, the panel submits the batch once via `swarm_cleanup` and reads the progress of that job via `swarm_storage`. A progress ID grants no write access. State is scoped to the same connection and thread. A remounted panel can reattach using `progress: "latest"`. Only verified removals count as completed; failed and skipped items are accounted for separately. The latest receipt expires after ten minutes or when superseded. Shutdown waits for accepted work before closing the app server and databases.
 

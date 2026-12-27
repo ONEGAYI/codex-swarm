@@ -136,7 +136,7 @@ try {
     if (name === "swarm_board") return { structuredContent: { empty: true } };
     if (name === "swarm_dashboard") return { structuredContent: { status: "EMPTY" } };
     if (name === "swarm_cleanup" && args.batchToken) submissions++;
-    if (name === "swarm_storage" && !Object.keys(args).length) scans++;
+    if (name === "swarm_storage" && (!Object.keys(args).length || args.reuseMeasurements)) scans++;
     if (name === "swarm_storage" && args.progress && loseNextRead) {
       loseNextRead = false;
       return { isError: true, content: [{ type: "text", text: "临时连接中断" }] };

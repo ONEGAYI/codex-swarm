@@ -423,6 +423,82 @@ it("checks independent workspace candidates concurrently and preserves manifest 
   expect(peak).toBe(2);
 });
 
+it.runIf(process.platform === "win32" || process.platform === "darwin")(
+  "reuses only watched inventory, never a deletion measurement, and honors manual rescans", async () => {
+    const { id, current, call, home } = await fixture();
+    finish(current, id, 1);
+    const dir = path.join(home, "clones", id, "dev-1");
+    const read = vi.spyOn(fs.promises, "readdir");
+    const list = async (reuse = true) => {
+      const result = await call("swarm_storage", reuse ? { reuseMeasurements: true } : {});
+      return result.teams.find((t: { library: string }) => t.library === "current").bytes;
+    };
+    try {
+      expect(await list()).toBe(5);
+      read.mockClear();
+      expect(await list()).toBe(5);
+      expect(read.mock.calls.some(([p]) => p === dir)).toBe(false);
+      fs.writeFileSync(path.join(dir, "added"), "123");
+      const plan = await call("swarm_storage", { library: "current", id, scope: "workspace" });
+      expect(plan.bytes).toBe(8);
+      await vi.waitFor(async () => expect(await list()).toBe(8));
+      read.mockClear();
+      expect(await list(false)).toBe(8);
+      expect(read.mock.calls.some(([p]) => p === dir)).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
+it("overlaps independent team previews but returns targets in request order", async () => {
+  const { id, current, old, call, test } = await fixture();
+  finish(current, id, 1);
+  finish(old, id, 1);
+  let active = 0, peak = 0;
+  test.onRead = () => {
+    peak = Math.max(peak, ++active);
+    queueMicrotask(() => active--);
+  };
+  const targets = ["current", "legacy"].map(library => ({ id, library }));
+  const result = await call("swarm_manage", { action: "preview_delete", scope: "workspace", targets });
+  expect(result.plans.map((p: { library: string }) => p.library)).toEqual(["current", "legacy"]);
+  expect(peak).toBe(2);
+});
+
+it("shares directory enumeration across concurrent full inventory requests", async () => {
+  const { home, id, lib } = await fixture();
+  const dir = path.join(home, "clones", id, "dev-1");
+  const read = vi.spyOn(fs.promises, "readdir");
+  try {
+    const [a, b] = await Promise.all([lib.scan(), lib.scan()]);
+    expect(a.teams.map(t => t.bytes)).toEqual(b.teams.map(t => t.bytes));
+    expect(read.mock.calls.filter(([p]) => p === dir)).toHaveLength(1);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it("starts both inventory reads without waiting for the other library to finish", async () => {
+  const { lib } = await fixture();
+  const first = lib.get("current");
+  const second = lib.get("legacy");
+  const scan = first.scan.bind(first);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const a = vi.spyOn(first, "scan").mockImplementation(async () => { await gate; return scan(); });
+  const b = vi.spyOn(second, "scan");
+  const pending = lib.scan();
+  try {
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+    const result = await pending;
+    expect(result.teams.map(t => t.library)).toEqual(["current", "legacy"]);
+  }
+});
+
 it("syncs pending previews without rescanning, leaking across chats or cancelling a replacement", async () => {
   const { id, current, call, lib } = await fixture();
   finish(current, id, 1);

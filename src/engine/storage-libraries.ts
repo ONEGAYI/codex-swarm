@@ -5,12 +5,14 @@ import { SwarmStore } from "../store/swarm-store.js";
 import { StorageManager } from "./storage-manager.js";
 import { ARCHIVE_DAYS } from "../shared/constants.js";
 import { StorageBatch, message } from "./storage-batch.js";
+import { WorkspaceInventory } from "./storage-inventory.js";
 
 export type Library = "current" | "legacy";
 
 // Only the plugin's fixed parent is a legacy store. Never accept filesystem paths from the panel.
 export class StorageLibraries {
   readonly batch = new StorageBatch((library) => this.get(library));
+  private readonly inventory = new WorkspaceInventory();
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private stopped = false;
@@ -30,6 +32,7 @@ export class StorageLibraries {
     this.legacyDb =
       path.basename(home) === "swarm-local" ? path.join(path.dirname(home), "state-v3.sqlite") : null;
     this.current = new StorageManager(store, host, home, codexHome, {
+      inventory: this.inventory,
       owned,
       other: () => {
         this.openLegacy();
@@ -49,6 +52,7 @@ export class StorageLibraries {
     if (this.reader) return;
     this.reader = new SwarmStore(file, { readOnly: true });
     this.legacy = new StorageManager(this.reader, this.host, path.dirname(file), this.codexHome, {
+      inventory: this.inventory,
       other: () => this.store,
       write: () => (this.writer ??= new SwarmStore(file, { existingOnly: true }))
     });
@@ -108,26 +112,30 @@ export class StorageLibraries {
 
   stop() {
     this.stopped = true;
+    this.inventory.close();
     clearInterval(this.timer);
     return Promise.all([this.running, this.batch.stop()]);
   }
 
-  async scan() {
-    const now = await this.current.scan();
+  async scan(reuseMeasurements = false) {
+    let warning = "";
+    const legacy = async () => {
+      try {
+        this.openLegacy();
+        return await this.legacy?.scan(reuseMeasurements);
+      } catch {
+        warning = "旧版存储库不可读，本次仅显示新版数据。";
+        return undefined;
+      }
+    };
+    const [old, now] = await Promise.all([legacy(), this.current.scan(reuseMeasurements)]);
     const teams = now.teams.map((t) => ({ ...t, library: "current" }));
     const orphans = now.orphans.map((p) => "新版 · " + p);
     const sizes = { current: now.boardBytes, legacy: 0 };
-    let warning = "";
-    try {
-      this.openLegacy();
-      if (this.legacy) {
-        const old = await this.legacy.scan();
-        teams.push(...old.teams.map((t) => ({ ...t, library: "legacy" })));
-        orphans.push(...old.orphans.map((p) => "旧版 · " + p));
-        sizes.legacy = old.boardBytes;
-      }
-    } catch {
-      warning = "旧版存储库不可读，本次仅显示新版数据。";
+    if (old) {
+      teams.push(...old.teams.map((t) => ({ ...t, library: "legacy" })));
+      orphans.push(...old.orphans.map((p) => "旧版 · " + p));
+      sizes.legacy = old.boardBytes;
     }
     return {
       teams,

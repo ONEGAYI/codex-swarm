@@ -36,6 +36,7 @@ export const storageTools = [
         cacheKind: manageTool.inputSchema.properties.cacheKind,
         targets: manageTool.inputSchema.properties.targets,
         pendingOnly: { type: "boolean", description: "仅读取当前聊天的待确认清单，不扫描存储。" },
+        reuseMeasurements: { type: "boolean", description: "面板可复用一分钟内未收到变更通知的目录统计。手动刷新始终重新读取。" },
         batchToken: { type: "string", description: "面板已显示的清单凭证。用于跳过未变清单，或只取消这一份清单。" },
         cancelBatch: { type: "boolean" },
         progress: { type: "string", description: "只读查询此聊天的清理进度：latest 或任务 ID。" }
@@ -124,8 +125,9 @@ export async function storageCall(
         .strict()
         .safeParse(args);
       if (progress.success) return { progress: storage.batch.progress(owner, progress.data.progress) };
-      if (z.object({}).strict().safeParse(args).success)
-        return { ...(await storage.scan()), pending: storage.batch.pending(owner) };
+      const inventory = z.object({ reuseMeasurements: z.boolean().optional() }).strict().safeParse(args);
+      if (inventory.success)
+        return { ...(await storage.scan(inventory.data.reuseMeasurements)), pending: storage.batch.pending(owner) };
       const cancel = cancelQuery.safeParse(args);
       if (cancel.success) {
         // An agent can publish a new manifest while an earlier preview is open.

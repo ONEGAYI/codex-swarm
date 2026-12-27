@@ -10,6 +10,7 @@ import type { IAppServerClient, MemberRecord, SwarmRecord } from "../shared/cont
 import { CLEANUP_PREVIEW_TTL_MS, getSwarmPaths } from "../shared/constants.js";
 import { disconnectBlock } from "./storage-recovery.js";
 import { ArchiveReview, ThreadNotIdle, DAY, lastActivity, memberBlocks } from "./storage-archive.js";
+import { WorkspaceInventory } from "./storage-inventory.js";
 import { HistoryRepair, repairCandidate } from "./storage-repair.js";
 import { inspectWorkspace, assertCachePath, type CacheEntry, type CacheKind } from "./storage-cache.js";
 import {
@@ -96,6 +97,7 @@ export class StorageManager {
     private readonly home: string,
     private readonly codexHome: string,
     private readonly deps: {
+      inventory?: WorkspaceInventory;
       other?: () => SwarmStore | undefined;
       owned?: ReadonlySet<string>;
       write?: () => SwarmStore;
@@ -269,7 +271,7 @@ export class StorageManager {
       throw Error("无法核对会话文件 " + id);
     return fs.statSync(file);
   }
-  async scan() {
+  async scan(reuseMeasurements = false) {
     const roots = getSwarmPaths(this.home);
     let index: ReturnType<StorageManager["index"]> = null;
     try {
@@ -280,19 +282,33 @@ export class StorageManager {
     const known = new Set<string>(),
       registered = new Set<string>();
     const teams = [];
-    for (const team of this.store.listSwarms(true)) {
-      const id = team.swarmId;
-      const members = this.store.listMembers(id, { includeKilled: true });
+    const jobs: { dir: string; instance: string; team: number }[] = [];
+    const rows = this.store.listSwarms(true).map((team, index) => {
+      const members = this.store.listMembers(team.swarmId, { includeKilled: true });
       const workers = members.filter((m) => m.role === "worker");
+      let pathProblem = false;
+      let count = 0;
+      for (const m of workers) {
+        try {
+          const dir = ownedDir(this.home, team.swarmId, m);
+          if (!dir) continue;
+          known.add(dir);
+          count++;
+          jobs.push({ dir, instance: m.instanceId, team: index });
+        } catch {
+          pathProblem = true;
+        }
+      }
+      return { team, members, workers, count, pathProblem };
+    });
+    // Let dedicated readers walk the trees while the host checks sessions.
+    const measurements = (this.deps.inventory ?? new WorkspaceInventory(false)).scan(jobs, reuseMeasurements);
+    for (const { team, members, workers, count, pathProblem } of rows) {
+      const id = team.swarmId;
       const ids = workers.flatMap((m) => (m.threadId ? [m.threadId] : []));
       if (team.workerTemplateThreadId) ids.push(team.workerTemplateThreadId);
-      let bytes = 0,
-        historyBytes = 0,
-        count = 0,
-        unknown = 0;
+      let historyBytes = 0, unknown = 0;
       let locked = reason(team, members);
-      let pathProblem = false;
-      const caches: CacheEntry[] = [];
       const review = await this.archive.inspect(team, members);
       for (const tid of ids) {
         registered.add(tid);
@@ -302,19 +318,6 @@ export class StorageManager {
           else historyBytes += this.rollout(row.rollout_path, tid).size;
         } catch {
           unknown++;
-        }
-      }
-      for (const m of workers) {
-        try {
-          const dir = ownedDir(this.home, id, m);
-          if (!dir) continue;
-          known.add(dir);
-          count++;
-          const workspace = await inspectWorkspace(dir, m.instanceId);
-          bytes += workspace.bytes;
-          caches.push(...workspace.caches);
-        } catch {
-          pathProblem = true;
         }
       }
       const protectedUntil = this.store.protectedUntil(id);
@@ -346,9 +349,9 @@ export class StorageManager {
         title: team.title,
         status: team.status,
         locked,
-        bytes,
-        caches,
-        cacheBytes: caches.reduce((n, c) => n + c.bytes, 0),
+        bytes: 0,
+        caches: [] as CacheEntry[],
+        cacheBytes: 0,
         count,
         historyBytes,
         unknown,
@@ -361,14 +364,22 @@ export class StorageManager {
       .flatMap(entries)
       .flatMap(entries)
       .filter((d) => !known.has(d));
+    const checked = new Map<string, boolean>();
     for (const row of index?.values() ?? []) {
-      if (
-        row.attached_thread_parent_id &&
-        !registered.has(row.id) &&
-        row.cwd &&
-        isPathWithinRoots(row.cwd, dirs)
-      )
-        orphans.push("附属线程 " + row.id);
+      if (!row.attached_thread_parent_id || registered.has(row.id) || !row.cwd) continue;
+      if (!checked.has(row.cwd)) checked.set(row.cwd, isPathWithinRoots(row.cwd, dirs));
+      if (checked.get(row.cwd)) orphans.push("附属线程 " + row.id);
+    }
+    const readings = await measurements;
+    for (const [i, job] of jobs.entries()) {
+      const row = teams[job.team]!;
+      const reading = readings[i];
+      if (!reading) row.pathProblem = true;
+      else {
+        row.bytes += reading.bytes;
+        row.caches.push(...reading.caches);
+        row.cacheBytes += reading.caches.reduce((n, c) => n + c.bytes, 0);
+      }
     }
     const boardBytes = [roots.sqlitePath, roots.sqlitePath + "-wal"].reduce(
       (n, f) => n + (fs.statSync(f, { throwIfNoEntry: false })?.size ?? 0),
@@ -450,28 +461,37 @@ export class StorageManager {
   private async cachePlan(id: string, workers: MemberRecord[], cacheKind?: CacheKind) {
     const caches: CacheEntry[] = [];
     const cacheSkips: string[] = [];
-    for (const m of workers) {
+    const inspect = async (m: MemberRecord) => {
+      const accepted: CacheEntry[] = [], skipped: string[] = [];
       try {
         const dir = ownedDir(this.home, id, m);
-        if (!dir) continue;
+        if (!dir) return;
         const candidates = (await inspectWorkspace(dir, m.instanceId)).caches.filter(
           (c) => !cacheKind || c.kind === cacheKind
         );
-        if (!candidates.length) continue;
+        if (!candidates.length) return;
         this.assertExclusive(id, dir);
         if (m.threadId) await this.readIdle(m.threadId);
         for (const entry of candidates) {
           try {
             await verifyCache(dir, entry);
-            caches.push(entry);
+            accepted.push(entry);
           } catch (e) {
-            cacheSkips.push(
+            skipped.push(
               m.instanceId + " · " + entry.dir + "：" + (e instanceof Error ? e.message : "无法核验缓存")
             );
           }
         }
       } catch (e) {
-        cacheSkips.push(m.instanceId + "：" + (e instanceof Error ? e.message : "无法核验工作区"));
+        skipped.push(m.instanceId + "：" + (e instanceof Error ? e.message : "无法核验工作区"));
+      }
+      return { accepted, skipped };
+    };
+    for (let i = 0; i < workers.length; i += 3) {
+      const rows = await Promise.all(workers.slice(i, i + 3).map(inspect));
+      for (const row of rows) if (row) {
+        caches.push(...row.accepted);
+        cacheSkips.push(...row.skipped);
       }
     }
     if (!caches.length) throw Error(cacheSkips.join("；") || "没有符合条件的独立构建缓存");
@@ -647,6 +667,7 @@ export class StorageManager {
           throw Error("团队状态已变更，请重新预览");
       }
       if (!isDeepStrictEqual(this.cacheOwner(plan, entry), owner)) throw Error("工作区归属已变更");
+      this.deps.inventory?.invalidate(owner.root);
       onWrite?.();
       await fs.promises.rm(entry.dir, { recursive: true, force: false });
       removedBytes += entry.bytes;
@@ -692,6 +713,7 @@ export class StorageManager {
           )
             throw Error("工作空间内容或风险已变更，请重新预览");
           validate();
+          this.deps.inventory?.invalidate(target.dir);
           onWrite?.();
         });
         removedBytes += bytes;

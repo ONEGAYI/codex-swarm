@@ -164,7 +164,7 @@ export function storageView(root, call, back) {
         completed = true;
       } else if (args.progress) {
         tracking = null;
-        data = await call("swarm_storage", {}, 120000);
+        data = await call("swarm_storage", { reuseMeasurements: true }, 120000);
       }
       set("stamp", time(Date.now()) + " 更新");
       if (args.action === "verify_repair") return repairReview(data);
@@ -188,7 +188,7 @@ export function storageView(root, call, back) {
           storage.replaceChildren(receipt, node("p", "清理已结束，正在重新统计存储占用…", "hint"));
           root.host.scrollTop = 0;
         }
-        inventory = await call("swarm_storage", {}, 120000);
+        inventory = await call("swarm_storage", { reuseMeasurements: true }, 120000);
       }
       drawStorage();
       receipt = null;
