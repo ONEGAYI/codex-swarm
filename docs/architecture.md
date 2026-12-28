@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.2`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.3`).
 
 ---
 
@@ -40,6 +40,7 @@ src/
 │   ├── storage-libraries.ts         # Current and legacy catalogs, scheduling and policy
 │   ├── storage-inventory.ts         # Bounded metadata readers and watched, display-only directory measurements
 │   ├── storage-manager.ts           # Inventory, revisions and cleanup execution
+│   ├── storage-rollout.ts           # Physical session files, template validation and deletion checks
 │   ├── storage-batch.ts             # Chat-scoped previews, per-item cleanup progress and team receipts
 │   ├── storage-cache.ts             # Cargo and Node directory identification
 │   ├── storage-workspace.ts         # Managed directory, Git and removal checks
@@ -101,6 +102,8 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 MCP startup and hourly sweeps share the panel's archive assessment. Historical member labels do not establish liveness. A missing coordinator registration or unloaded thread restricts unattended archival only. Manual archival checks service ownership, outstanding turns, host activity and explicit retention. The final SQLite transaction rechecks the snapshot before closing a disconnected registration or archiving a completed team. No automatic path deletes data or archives Codex chats.
 
 `swarm_manage` prepares manifests; only the panel receives the one-use confirmation token scoped to its connection and thread. Single and batch cleanup previews expire 12 hours after generation. Reading a pending manifest does not renew it. Cache-only cleanup can target disconnected registrations without ending them. It rechecks the service before each removal. Workspace, history and full deletion still require a completed or archived team.
+
+Codex can retain a logical `.jsonl` path after compression. History inventory and cleanup resolve the exact thread file in `sessions` or `archived_sessions`, recording its on-disk path and size. Compressed templates are decoded in memory for the same marker and user-message checks. Only the host deletes threads. Both the plain and compressed files must be absent before Swarm drops a registration.
 
 The visible storage view checks `swarm_storage` with `pendingOnly: true` every two seconds. A matching `batchToken` avoids retransmitting the manifest. A new token invalidates an open confirmation without replacing its contents. When cancelling, the panel supplies the displayed token so a newer batch survives. Directory reads and independent workspace preflights run in bounded groups. Ownership queries read distinct registered paths from both stores at each check. Final validations and writes remain sequential.
 

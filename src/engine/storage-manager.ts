@@ -1,4 +1,4 @@
-import { isSyntheticRolloutUserText } from "./worker-transport.js";
+import { assertRolloutRemoved, resolveRollout, verifyTemplate } from "./storage-rollout.js";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
@@ -261,19 +261,6 @@ export class StorageManager {
       db.close();
     }
   }
-  private rollout(file: string, id: string) {
-    if (
-      !path.isAbsolute(file) ||
-      !isPathWithinRoots(
-        file,
-        ["sessions", "archived_sessions"].map((d) => path.join(this.codexHome, d))
-      ) ||
-      !path.basename(file).endsWith("-" + id + ".jsonl") ||
-      !fs.lstatSync(file).isFile()
-    )
-      throw Error("无法核对会话文件 " + id);
-    return fs.statSync(file);
-  }
   async scan(reuseMeasurements = false) {
     const roots = getSwarmPaths(this.home);
     let index: ReturnType<StorageManager["index"]> = null;
@@ -318,7 +305,7 @@ export class StorageManager {
         const row = index?.get(tid);
         try {
           if (!row) unknown++;
-          else historyBytes += this.rollout(row.rollout_path, tid).size;
+          else historyBytes += resolveRollout(this.codexHome, tid, row.rollout_path).bytes;
         } catch {
           unknown++;
         }
@@ -405,35 +392,9 @@ export class StorageManager {
     const parent = thread.attachedToThreadId;
     if (template ? parent != null : !parent || parent === id || !allowed.has(parent))
       throw Error("无法核对附属线程归属：" + id);
-    const stat = this.rollout(thread.path, id);
-    if (template) {
-      // A template is a private, synthetic Codex thread, not the user's chat.
-      const text = await fs.promises.readFile(thread.path, "utf8");
-      let marker = false;
-      for (const line of text.split("\n")) {
-        if (!line.trim()) continue;
-        const { type, payload } = JSON.parse(line);
-        if (type === "event_msg" && payload?.type === "user_message") throw Error("模板含用户会话，禁止清理");
-        if (type !== "response_item" || payload?.type !== "message") continue;
-        if (
-          payload.role === "user" &&
-          payload.content.some(
-            (c: { text?: string }) => typeof c.text !== "string" || !isSyntheticRolloutUserText(c.text)
-          )
-        )
-          throw Error("模板含用户会话，禁止清理");
-        if (
-          payload.role === "developer" &&
-          payload.content?.some(
-            (c: { type: string; text: string }) =>
-              c.type === "input_text" && c.text === "Codex Swarm worker template."
-          )
-        )
-          marker = true;
-      }
-      if (!marker) throw Error("缺少 Swarm 模板标识");
-    }
-    return { id, file: thread.path, bytes: stat.size, modified: stat.mtimeMs, parent };
+    const target = resolveRollout(this.codexHome, id, thread.path);
+    if (template) await verifyTemplate(target.file, target.bytes, id);
+    return { id, ...target, parent };
   }
 
   // Display-only inventory for skipped teams, never an execution ticket.
@@ -752,7 +713,7 @@ export class StorageManager {
         const writer = this.writable();
         onWrite?.();
         await this.host.request("thread/delete", { threadId: item.id });
-        if (fs.existsSync(item.file)) throw Error("会话文件仍存在，停止清理");
+        assertRolloutRemoved(item.file, item.id);
         writer.forgetDeletedThread(id, item.id);
         removedBytes += item.bytes;
         report?.("removed", step);
