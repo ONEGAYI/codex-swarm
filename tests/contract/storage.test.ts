@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import os from "node:os";
+import * as zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { it, expect, afterEach, vi } from "vitest";
 import { SwarmStore } from "../../src/store/swarm-store.js";
@@ -96,13 +97,14 @@ async function setup(mode: "branch" | "share" | "inherit" = "branch") {
   const host = {
     busy: false,
     fail: false,
+    path: file,
     parent: "template",
     async request(method: string, { threadId: id }: { threadId: string }) {
       if (method === "thread/read")
         return {
           thread: {
             id,
-            path: file(id),
+            path: host.path(id),
             attachedToThreadId: id === "worker" ? host.parent : null,
             status: { type: host.busy ? "active" : "idle" }
           }
@@ -110,7 +112,8 @@ async function setup(mode: "branch" | "share" | "inherit" = "branch") {
       if (method === "thread/delete") {
         if (id === "template" && host.fail) throw Error("test failure");
         deleted.push(id);
-        fs.unlinkSync(file(id));
+        const reported = host.path(id);
+        fs.unlinkSync(fs.existsSync(reported) ? reported : reported + ".zst");
         return {};
       }
       throw Error(method);
@@ -176,6 +179,116 @@ it("deletes only verified child history and preserves messages, main chat and wo
   expect(store.listMessagesBefore(swarmId, 2, 5)[0]?.bodyText).toBe("keep");
   expect(store.listWorkerThreadIdsForCleanup(swarmId)).toEqual([]);
 });
+function compress(file: string) {
+  const data = zlib.zstdCompressSync(fs.readFileSync(file));
+  fs.writeFileSync(file + ".zst", data);
+  fs.unlinkSync(file);
+  return data.length;
+}
+
+const withZstd = it.runIf(typeof zlib.zstdCompressSync === "function");
+withZstd("previews and completes full cleanup with compressed rollouts behind logical JSONL paths", async () => {
+  const { preview, service, swarmId, store, file, deleted } = await setup("inherit");
+  const bytes = compress(file("worker")) + compress(file("template"));
+  const plan = await preview("all");
+  expect(plan.bytes).toBe(bytes);
+  expect(plan.threads.map(t => t.file)).toEqual([file("worker") + ".zst", file("template") + ".zst"]);
+  await expect(service.confirm("chat", plan.token)).resolves.toMatchObject({
+    boardRemoved: true, threads: 2, removedBytes: bytes
+  });
+  expect(deleted).toEqual(["worker", "template"]);
+  expect(store.getSwarm(swarmId)).toBeNull();
+  expect(fs.readFileSync(file("main"), "utf8")).toBe("main");
+});
+
+withZstd("counts compressed rollouts in archived sessions and accepts explicit compressed paths", async () => {
+  const { file, home, host, service, preview, swarmId, store } = await setup("inherit");
+  const dir = path.join(home, "archived_sessions");
+  fs.mkdirSync(dir);
+  const archived = path.join(dir, path.basename(file("worker")));
+  fs.renameSync(file("worker"), archived);
+  const bytes = compress(archived) + fs.statSync(file("template")).size;
+  const index = new DatabaseSync(path.join(home, "state_5.sqlite"));
+  try {
+    index.exec("CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT,cwd TEXT,attached_thread_parent_id TEXT,archived INTEGER)");
+    const insert = index.prepare("INSERT INTO threads VALUES(?,?,?,?,?)");
+    insert.run("worker", archived, home, "template", 1);
+    insert.run("template", file("template"), home, null, 0);
+  } finally {
+    index.close();
+  }
+  host.path = id => id === "worker" ? archived + ".zst" : file(id);
+  expect((await service.scan()).teams[0]).toMatchObject({ unknown: 0, historyBytes: bytes });
+  const plan = await preview("history");
+  expect(plan.bytes).toBe(bytes);
+  expect(plan.threads[0]?.file).toBe(archived + ".zst");
+  await expect(service.confirm("chat", plan.token)).resolves.toMatchObject({
+    boardRemoved: false, threads: 2, removedBytes: bytes
+  });
+  expect(fs.existsSync(archived + ".zst")).toBe(false);
+  expect(store.getSwarm(swarmId)).toBeTruthy();
+});
+
+withZstd("still inspects compressed templates for real user messages, including trailing frames", async () => {
+  const { file, preview, deleted } = await setup("inherit");
+  const template = file("template");
+  const original = fs.readFileSync(template);
+  const user = "\n" + JSON.stringify({ type: "event_msg", payload: { type: "user_message" } });
+  fs.appendFileSync(template, user);
+  compress(template);
+  await expect(preview("all")).rejects.toThrow(/模板含用户/);
+  fs.writeFileSync(template + ".zst", Buffer.concat([zlib.zstdCompressSync(original), zlib.zstdCompressSync(user)]));
+  await expect(preview("history")).rejects.toThrow(/模板/);
+  fs.writeFileSync(template + ".zst", "broken");
+  await expect(preview("all")).rejects.toThrow(/模板.*template/);
+  expect(deleted).toEqual([]);
+});
+
+withZstd("requires a fresh preview on compression and rejects ambiguous or missing rollouts", async () => {
+  const { file, preview, service, deleted, store, swarmId } = await setup("inherit");
+  const plan = await preview("all");
+  const worker = file("worker");
+  compress(worker);
+  await expect(service.confirm("chat", plan.token)).rejects.toThrow(/变/);
+  fs.writeFileSync(worker, "different");
+  await expect(preview("history")).rejects.toThrow(/worker.*同时/);
+  fs.unlinkSync(worker);
+  fs.unlinkSync(worker + ".zst");
+  await expect(preview("all")).rejects.toThrow(/worker.*找不到.*重新/);
+  expect(deleted).toEqual([]);
+  expect(store.getSwarm(swarmId)).toBeTruthy();
+});
+
+withZstd("rejects a compressed rollout reached through an escaping junction", async () => {
+  const { file, home, host, preview, deleted } = await setup("inherit");
+  const outside = path.join(home, "elsewhere");
+  const link = path.join(home, "sessions", "linked");
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, link, "junction");
+  const name = path.basename(file("worker"));
+  fs.renameSync(file("worker"), path.join(outside, name));
+  compress(path.join(outside, name));
+  host.path = id => id === "worker" ? path.join(link, name) : file(id);
+  await expect(preview("all")).rejects.toThrow(/worker/);
+  expect(deleted).toEqual([]);
+});
+
+withZstd("retains the board and worker registration if the host leaves a compressed copy", async () => {
+  const { file, host, apply, store, swarmId } = await setup("inherit");
+  const original = host.request;
+  host.request = async (method, params) => {
+    if (method === "thread/delete" && params.threadId === "worker") {
+      compress(file("worker"));
+      return {};
+    }
+    return original(method, params);
+  };
+  await expect(apply("all")).rejects.toThrow(/仍存在/);
+  expect(store.listWorkerThreadIdsForCleanup(swarmId)).toEqual(["worker"]);
+  expect(fs.existsSync(file("template"))).toBe(true);
+  expect(fs.existsSync(file("worker") + ".zst")).toBe(true);
+});
+
 it("blocks unverified or active threads and resumes a partial history cleanup", async () => {
   const { preview, apply, deleted, host, store, swarmId } = await setup("inherit");
   host.parent = "another";

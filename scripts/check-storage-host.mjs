@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import * as zlib from "node:zlib";
 import { AppServerClient } from "../dist/protocol/app-server-client.js";
 import { SwarmStore } from "../dist/store/swarm-store.js";
 import { StorageLibraries } from "../dist/engine/storage-libraries.js";
@@ -109,9 +110,11 @@ try {
   assert.equal(cleanup.results[0].status, "ok");
   assert.ok(!fs.existsSync(cache));
   assert.equal(store.getSwarm(swarmId).status, "ARCHIVED");
+  const histories = [];
   for (const threadId of [main, worker, template]) {
     const { thread } = await rpc("thread/read", { threadId, includeTurns: false });
     assert.ok(fs.existsSync(thread.path));
+    if (threadId !== main) histories.push(thread.path);
   }
   assert.equal(fs.readFileSync(output, "utf8"), "preserve this unsubmitted result");
   console.log(
@@ -119,6 +122,23 @@ try {
   );
   assert.equal((await storage.transition(swarmId, "restore")).status, "ok");
   assert.equal(store.getSwarm(swarmId).status, "COMPLETED");
+  if (process.argv.includes("--compressed")) {
+    // Simulate cold storage while the host is offline, retaining its logical JSONL paths.
+    await host.close();
+    let bytes = 0;
+    for (const file of histories) {
+      assert.ok(fs.realpathSync(file).startsWith(fs.realpathSync(home) + path.sep));
+      const data = zlib.zstdCompressSync(fs.readFileSync(file));
+      fs.writeFileSync(file + ".zst", data, { flag: "wx" });
+      fs.unlinkSync(file);
+      bytes += data.length;
+    }
+    await host.start();
+    assert.equal((await libraries.scan()).teams[0].historyBytes, bytes);
+    const full = await storage.preview(second, swarmId, "all");
+    assert.deepEqual(full.threads.map(t => t.file), histories.map(file => file + ".zst"));
+    console.log("PASS: full cleanup previews compressed worker and template", bytes);
+  }
   const plan = await storage.preview(second, swarmId, "history");
   assert.deepEqual(
     plan.threads.map((t) => t.id),
@@ -131,6 +151,7 @@ try {
   assert.ok(fs.existsSync((await rpc("thread/read", { threadId: main, includeTurns: false })).thread.path));
   assert.ok(fs.existsSync((await rpc("thread/read", { threadId: second, includeTurns: false })).thread.path));
   for (const t of plan.threads) assert.ok(!fs.existsSync(t.file));
+  for (const file of histories) assert.ok(!fs.existsSync(file) && !fs.existsSync(file + ".zst"));
   console.log(
     "PASS: from another project after archiving the source chat and moving its folder, native worker and template deleted; coordinator and team retained",
     result

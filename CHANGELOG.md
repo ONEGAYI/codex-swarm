@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### 修复
 
+- 存储统计、子会话和完整清理识别 Codex 压缩后的 `.jsonl.zst`，按实际大小预览。模板仍核验内容，宿主删除后复查两种文件，避免误报清理成功。
 - Windows 独立工作区预防 Java 性能目录残留，删除前检查权限与文件占用。工作区预览排除受阻副本，列出成员、会话、路径、原因和建议。
 - Git 拒绝移除工作树时不再退回递归删除。批量停止成员时保留成功和失败的逐项结果。
 
