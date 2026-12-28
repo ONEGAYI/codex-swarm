@@ -141,7 +141,14 @@ export async function startSwarmMcpServer(
   let webStartPromise: Promise<string> | null = null;
   const sockets = new Set<Socket>();
   const activeSessionSwarms = new Set<string>();
-  const storage = new StorageLibraries(store, appServer, swarmHome, env.CODEX_HOME || path.join(os.homedir(), ".codex"),activeSessionSwarms);
+  // Never redirect a remote or injected host's deletions to the local profile.
+  const localCleanupHost = options.appServerClient || options.serverUrl || env.CODEX_APP_SERVER_URL
+    ? undefined
+    : () => new AppServerClient({ codexBin: options.codexBin, env, cwd: repoRoot, autoReconnect: false });
+  const storage = new StorageLibraries(
+    store, appServer, swarmHome, env.CODEX_HOME || path.join(os.homedir(), ".codex"),
+    activeSessionSwarms, localCleanupHost
+  );
 
   const router = new MentionRouter(store);
   const workspaces = new WorkspaceManager({ store, swarmHome });

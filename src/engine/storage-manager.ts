@@ -394,7 +394,7 @@ export class StorageManager {
       throw Error("无法核对附属线程归属：" + id);
     const target = resolveRollout(this.codexHome, id, thread.path);
     if (template) await verifyTemplate(target.file, target.bytes, id);
-    return { id, ...target, parent };
+    return { target: { id, ...target, parent }, unloaded: thread.status.type === "notLoaded" };
   }
 
   // Display-only inventory for skipped teams, never an execution ticket.
@@ -540,7 +540,7 @@ export class StorageManager {
           throw Error("存在未登记的附属线程");
       }
       for (const tid of ids) {
-        const target = await this.thread(tid, tid === template, allowed);
+        const { target } = await this.thread(tid, tid === template, allowed);
         if (index && (!index.has(tid) || index.get(tid)?.attached_thread_parent_id !== target.parent))
           throw Error("线程与本机索引不匹配");
         if (target.parent && !ids.slice(ids.indexOf(tid) + 1).includes(target.parent))
@@ -657,7 +657,10 @@ export class StorageManager {
     return { removedBytes, workspaces: 0, threads: 0, caches: plan.caches.length, boardRemoved: false };
   }
 
-  async execute(plan: Plan, discardWorkspaces: boolean, onWrite?: () => void, report?: ReportItem) {
+  async execute(
+    plan: Plan, discardWorkspaces: boolean, onWrite?: () => void, report?: ReportItem,
+    coldHost?: Pick<IAppServerClient, "request" | "isConnected">
+  ) {
     const { id, scope } = plan;
     if (this.busy.has(id)) throw Error("正在清理该团队");
     this.busy.add(id);
@@ -704,15 +707,19 @@ export class StorageManager {
         removedBytes += bytes;
         report?.("removed", step);
       }
+      const allowed = new Set(plan.threads.map(t => t.id));
       for (const item of plan.threads) {
         const step: CleanupItem = { kind: "history", name: item.id, bytes: item.bytes };
         report?.("checking", step);
-        const fresh = await this.thread(item.id, !item.parent, new Set(plan.threads.map((t) => t.id)));
+        const { target: fresh, unloaded } = await this.thread(item.id, !item.parent, allowed);
         if (!isDeepStrictEqual(fresh, item)) throw Error("会话已变更，请刷新");
         this.unchanged(plan);
         const writer = this.writable();
         onWrite?.();
-        await this.host.request("thread/delete", { threadId: item.id });
+        // Only the original host can attest to its own loaded threads. Keep those
+        // deletes on it, even if a helper is available. Never replay an RPC.
+        const host = unloaded && coldHost?.isConnected() ? coldHost : this.host;
+        await host.request("thread/delete", { threadId: item.id });
         assertRolloutRemoved(item.file, item.id);
         writer.forgetDeletedThread(id, item.id);
         removedBytes += item.bytes;

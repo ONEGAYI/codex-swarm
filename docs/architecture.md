@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.3`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.4`).
 
 ---
 
@@ -105,7 +105,9 @@ MCP startup and hourly sweeps share the panel's archive assessment. Historical m
 
 Codex can retain a logical `.jsonl` path after compression. History inventory and cleanup resolve the exact thread file in `sessions` or `archived_sessions`, recording its on-disk path and size. Compressed templates are decoded in memory for the same marker and user-message checks. Only the host deletes threads. Both the plain and compressed files must be absent before Swarm drops a registration.
 
-The visible storage view checks `swarm_storage` with `pendingOnly: true` every two seconds. A matching `batchToken` avoids retransmitting the manifest. A new token invalidates an open confirmation without replacing its contents. When cancelling, the panel supplies the displayed token so a newer batch survives. Directory reads and independent workspace preflights run in bounded groups. Ownership queries read distinct registered paths from both stores at each check. Final validations and writes remain sequential.
+The visible storage view checks `swarm_storage` with `pendingOnly: true` every two seconds. A matching `batchToken` avoids retransmitting the manifest. A new token invalidates an open confirmation without replacing its contents. When cancelling, the panel supplies the displayed token so a newer batch survives. Directory reads and independent workspace preflights run in bounded groups. Ownership queries read distinct registered paths from both stores at each check.
+
+After confirmation, a multi-team batch with at least 12 history entries can use up to two additional local stdio app servers for the lifetime of the job. The primary host rechecks every thread and handles loaded ones itself. Only unloaded threads may be deleted on a helper. Remote and injected clients stay on their original connection. There is no retry of an issued delete. Groups of up to three teams keep separate counters and preserve receipt order. Workspace removals do not overlap within the batch; thread removal within a team is sequential, children before parents and the board last.
 
 Both libraries share up to 14 short-lived Node worker threads for large inventories, reserving two logical CPUs for the host. Concurrent requests can share in-flight measurements. On Windows and macOS, passive panel updates can reuse directory totals for up to one minute while a recursive watcher is active. Notifications, watcher errors, cleanup and timeout invalidate those results. Manual refresh and agent queries request a full scan. Previews and final verification do not consume display measurements.
 
