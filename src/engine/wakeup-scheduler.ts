@@ -250,6 +250,11 @@ export class WakeupScheduler {
     }
   }
 
+  public hasPendingStart(member: MemberRecord): boolean {
+    const key = `${member.swarmId}:${member.instanceId}`;
+    return this.wakeupTimers.has(key) || this.inFlightWakeups.has(key) || this.memberRpcLocks.has(key);
+  }
+
   public async startWorkerTurnWithRecovery(params: {
     swarm: SwarmRecord;
     member: MemberRecord;
@@ -263,7 +268,8 @@ export class WakeupScheduler {
 
     return this.withMemberRpcLock(swarm.swarmId, params.member.instanceId, async () => {
       const member = this.store.getMemberByInstanceId(swarm.swarmId, params.member.instanceId);
-      if (!member || member.phase !== "RUNNING" || !member.threadId) return { alreadyBusy: true };
+      if (!member || member.phase !== "RUNNING" || !member.threadId ||
+          this.store.getSwarm(swarm.swarmId)?.status !== "ACTIVE") return { alreadyBusy: true };
       const startRpc = async (): Promise<{ turn: { id: string } }> =>
         this.appServer.request<{ turn: { id: string } }>("turn/start", {
           threadId: member.threadId!,
@@ -741,7 +747,7 @@ export class WakeupScheduler {
       );
 
       const swarm = this.store.getSwarm(swarmId);
-      if (!swarm) return;
+      if (swarm?.status !== "ACTIVE") return;
       const parentName =
         (member.parentInstanceId
           ? this.store.getMemberByInstanceId(swarmId, member.parentInstanceId)?.logicalName

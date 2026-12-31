@@ -697,6 +697,7 @@ export interface IWorkspaceManager {
     ownedPaths: string[];
   }): Promise<{ outOfBoundsFiles: string[] }>;
   listDirtyFiles?(workspacePath: string): Promise<string[]>;
+  preflightHandoff?(member: MemberRecord): Promise<void>;
   inspectAndArchiveBeforeKill(params: {
     swarmId: string;
     repoRoot: string | null;

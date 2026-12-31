@@ -9,7 +9,11 @@ import path from "node:path";
 import readline from "node:readline";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as removal from "../../src/engine/removal-check.js";
+import { workerCaller } from "../../src/engine/worker-transport.js";
+import { executeToolCall } from "../../src/mcp/tool-dispatch.js";
+import { withLockedFiles } from "./windows-lock.js";
 import {
   startSwarmMcpServer,
   type RunningSwarmMcpServer
@@ -934,6 +938,83 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     expect(swarm_id).toBeTruthy();
     return { call, cwd, repo, base, server, swarm_id };
   }
+
+  it.runIf(process.platform === "win32")("keeps an inaccessible worker handoff open until the creating worker can retry", async () => {
+    const { call, repo, server, swarm_id } = await bindingHarness();
+    await call({ action: "bind", repo_path: repo });
+    const { added } = await call({ action: "add", name: "builder", workspace: "share", brief: "Package the app" });
+    const member = server.store.getMemberByInstanceId(swarm_id, added[0].instance_id)!;
+    const worker = workerCaller(member);
+    const room = path.join(member.workspacePath, "build", "fixture", "room");
+    fs.mkdirSync(room, { recursive: true });
+    const issues = ["打开.cmd", "关闭.cmd", "app.pyz"].map(name => ({
+      code: 5, path: path.join(room, name), reason: "没有删除权限"
+    }));
+    for (const issue of issues) fs.writeFileSync(issue.path, "preserve");
+    const probe = vi.spyOn(removal, "assertRemovable").mockRejectedValueOnce(
+      new removal.RemovalBlocked(issues.map(issue => ({ ...issue, suggestion: "重新预览" })))
+    );
+    const done = () => executeToolCall(server.lifecycle, worker, "post_message", {
+      kind: "done", text: "@coordinator [done] Package built"
+    });
+    try {
+      const before = await call({ action: "status" });
+      const denied = await done();
+      expect(denied.isError).toBe(true);
+      expect(JSON.parse(denied.content[0]!.text)).toMatchObject({
+        error_code: "PERMISSION_DENIED",
+        message: expect.stringMatching(/done 未发布.*原成员.*不改 ACL.*blocker/),
+        details: { stage: "workspace_handoff", instance_id: member.instanceId, issues }
+      });
+      expect(probe).toHaveBeenCalledWith(member.workspacePath);
+      expect((await call({ action: "status" })).head_seq).toBe(before.head_seq);
+      expect(server.store.getMemberByInstanceId(swarm_id, member.instanceId)?.activeTurnId).toBe(member.activeTurnId);
+      for (const issue of issues) expect(fs.readFileSync(issue.path, "utf8")).toBe("preserve");
+      await server.lifecycle.handlePostMessage(worker, { kind: "blocker", text: "@coordinator Can't publish" });
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect((await done()).isError).not.toBe(true);
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect((await call({ since: 0 }, "read_board")).messages.filter((m: {kind: string}) => m.kind === "done")).toHaveLength(1);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("rechecks branch handoff at closeout before persisting done or stopping workers", async () => {
+    const { call, repo, server, swarm_id } = await bindingHarness();
+    await call({ action: "bind", repo_path: repo });
+    const { added } = await call({ action: "add", members: [
+      { name: "author", workspace: "branch", brief: "Build" },
+      { name: "reviewer", workspace: "inherit", brief: "Read" }
+    ] });
+    const [author, reviewer] = added.map((m: {instance_id: string}) =>
+      server.store.updateMemberRuntime(swarm_id, m.instance_id, { activeTurnId: null, runState: "waiting" }));
+    const probe = vi.spyOn(removal, "assertRemovable");
+    try {
+      await server.lifecycle.handlePostMessage(workerCaller(reviewer), { kind: "done", text: "@coordinator Reviewed" });
+      expect(probe).not.toHaveBeenCalled();
+      await server.lifecycle.handlePostMessage(workerCaller(author), { text: "@coordinator [done] Built" });
+      expect(probe).toHaveBeenCalledWith(author.workspacePath);
+      const file = path.join(author.workspacePath, "build", "后写入 & ignored.bin");
+      fs.writeFileSync(path.join(author.workspacePath, ".gitignore"), "build/\n");
+      fs.mkdirSync(path.dirname(file));
+      fs.writeFileSync(file, "preserve");
+      const before = await call({ action: "status" });
+      const close = () => call({ kind: "done", text: "[done] Close team" }, "post_message");
+      await withLockedFiles([file], async () => {
+        expect(await close()).toMatchObject({ error_code: "PERMISSION_DENIED",
+          details: { stage: "workspace_handoff", instance_id: author.instanceId,
+            issues: [{ code: 32, path: file, suggestion: expect.stringMatching(/占用.*重试/) }] } });
+        expect(await call({ action: "status" })).toMatchObject({ head_seq: before.head_seq, swarm_status: "ACTIVE" });
+        expect(server.store.getMemberByInstanceId(swarm_id, author.instanceId)?.runState).toBe("waiting");
+      });
+      expect(await close()).toMatchObject({ kind: "done", seq: before.head_seq + 1 });
+      expect(server.store.getSwarm(swarm_id)?.status).toBe("COMPLETED");
+      expect(probe.mock.calls.map(args => args[0])).toEqual(Array(3).fill(author.workspacePath));
+    } finally {
+      probe.mockRestore();
+    }
+  });
 
   it("binds a reviewed non-Git chat to a child repo without losing the team or touching the primary checkout", async () => {
     const { call, cwd, repo, base, server, swarm_id } = await bindingHarness();

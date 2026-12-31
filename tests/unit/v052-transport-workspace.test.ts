@@ -864,6 +864,18 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     expect(header).toContain("not a directory lease");
   });
 
+  it.runIf(process.platform === "win32")("explains safe publishing and failed handoff to Windows isolated workers", () => {
+    const header = (workspaceMode: "share" | "branch" | "inherit") => buildWorkerAssignmentHeader({
+      briefSeq: 1, logicalName: "builder", instanceId: "builder#1", parentName: "coordinator",
+      workspaceMode, workspacePath: repoDir, sandboxMode: "workspace-write", ownedPaths: [], channels: ["main"]
+    });
+    for (const mode of ["share", "branch"] as const) {
+      expect(header(mode)).toContain("mkstemp");
+      expect(header(mode)).toMatch(/workspace_handoff.*blocker/);
+    }
+    expect(header("inherit")).not.toContain("workspace_handoff");
+  });
+
   it("separates per-worker recordFileChange from shared-tree recordDiff, exposes getLatestDiffsForSwarm, and caps OOB alerts at 10 paths", async () => {
     const { swarm } = store.createSwarm({
       swarmId: "ops-1",
@@ -1072,7 +1084,78 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     expect((addRes as any).added[0].generation).toBe(2);
   });
 
-  it("reminds worker to inspect existing edits on quota model switch and stops lingering members on completeSwarm", async () => {
+  it("resolves an addressed done after the preceding add has registered its target", async () => {
+    await manager.handleSwarmTool(coordCaller, { action: "title", title: "Routing" });
+    let resume!: () => void;
+    const preparing = new Promise<void>(resolve => { resume = resolve; });
+    const prepared = vi.spyOn(workspaces, "prepareWorkspace").mockImplementationOnce(async () => {
+      await preparing;
+      return { workspacePath: repoDir, gitBranch: null };
+    });
+    const adding = manager.handleSwarmTool(coordCaller, { action: "add", name: "dev", brief: "Build" });
+    await vi.waitFor(() => expect(prepared).toHaveBeenCalledOnce());
+    const sent = manager.handlePostMessage(coordCaller, { kind: "done", text: "@dev [done] Inputs ready" });
+    resume();
+    const [team, post] = await Promise.all([adding, sent]);
+    if (!("added" in team)) throw new Error("expected added");
+    expect(store.getSwarm(team.swarm_id)?.status).toBe("ACTIVE");
+    expect(store.getMessagesBySeqs(team.swarm_id, [post.seq])[0]?.mentions[0]?.targetInstanceId).toBe("dev#1");
+  });
+
+  it("rejects dispatch and quota recovery queued behind a successful handoff", async () => {
+    const team = await manager.handleSwarmTool(coordCaller, { action: "add", name: "dev", workspace: "share", brief: "Build" });
+    if (!("added" in team)) throw new Error("expected added");
+    store.updateMemberRuntime(team.swarm_id, "dev#1", {
+      runState: "stopped", activeTurnId: null, lastErrorCode: "usageLimitExceeded"
+    });
+    let resume!: () => void;
+    const check = new Promise<void>(resolve => { resume = resolve; });
+    const preflightHandoff = vi.fn(() => check);
+    Object.assign(workspaces, { preflightHandoff });
+    const close = manager.handlePostMessage(coordCaller, { kind: "done", text: "[done] Integrated" });
+    await vi.waitFor(() => expect(preflightHandoff).toHaveBeenCalledOnce());
+    const queued = manager.handleSwarmTool(coordCaller, { action: "add", name: "late", workspace: "branch", brief: "Too late" });
+    const recover = manager.handleSwarmTool(coordCaller, { action: "model", name: "dev", model: "gpt-5.4-mini" });
+    resume();
+    await Promise.all([close, ...[queued, recover].map(p => expect(p).rejects.toMatchObject({ code: "MEMBER_NOT_FOUND" }))]);
+    expect(store.getSwarm(team.swarm_id)?.status).toBe("COMPLETED");
+    expect(store.getMemberByInstanceId(team.swarm_id, "late#1")).toBeNull();
+    expect(appServer.calls.filter(c => c.method === "turn/start")).toHaveLength(1);
+  });
+
+  it.runIf(process.platform === "win32")("requires a stable idle window for isolated writers and checks retained generations", async () => {
+    const team = await manager.handleSwarmTool(coordCaller, { action: "add", name: "dev", workspace: "share", brief: "Build" });
+    if (!("added" in team)) throw new Error("expected added");
+    const id = team.swarm_id;
+    const head = store.getSwarm(id)!.headSeq;
+    const done = () => manager.handlePostMessage(coordCaller, { kind: "done", text: "[done] Close" });
+    const probe = vi.fn(async () => {});
+    Object.assign(workspaces, { preflightHandoff: probe });
+    await expect(done()).rejects.toMatchObject({ code: "MEMBER_NOT_IDLE" });
+    expect(appServer.calls.some(c => c.method === "turn/interrupt")).toBe(false);
+    store.updateMemberRuntime(id, "dev#1", { runState: "waiting", activeTurnId: null });
+    probe.mockImplementationOnce(async () => {
+      store.updateMemberRuntime(id, "dev#1", { lastCompletedTurnId: "later-turn" });
+    });
+    await expect(done()).rejects.toMatchObject({ code: "MEMBER_NOT_IDLE" });
+    store.markMemberKilled({ swarmId: id, instanceId: "dev#1" });
+    probe.mockRejectedValueOnce(new SwarmError("PERMISSION_DENIED", "retained workspace"));
+    await expect(done()).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(store.getSwarm(id)).toMatchObject({ status: "ACTIVE", headSeq: head });
+    await done();
+    expect(store.getSwarm(id)?.status).toBe("COMPLETED");
+  });
+
+  it.runIf(process.platform === "win32")("does not treat an unavailable handoff check as success", async () => {
+    const team = await manager.handleSwarmTool(coordCaller, { action: "add", name: "dev", workspace: "branch", brief: "Build" });
+    if (!("added" in team)) throw new Error("expected added");
+    store.updateMemberRuntime(team.swarm_id, "dev#1", { runState: "waiting", activeTurnId: null });
+    await expect(manager.handlePostMessage(coordCaller, { kind: "done", text: "[done] Close" }))
+      .rejects.toMatchObject({ code: "PERMISSION_DENIED", details: { stage: "workspace_handoff" } });
+    expect(store.getSwarm(team.swarm_id)?.status).toBe("ACTIVE");
+  });
+
+  it("reminds worker to inspect existing edits on quota model switch and stops lingering members on closeout", async () => {
     const added = await manager.handleSwarmTool(coordCaller, { action: "add", name: "builder", brief: "Build" });
     if (!("added" in added)) throw new Error("expected added");
     const swarmId = added.swarm_id;
@@ -1089,8 +1172,7 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     const promptText = (resumeTurn.params as { input: Array<{ text: string }> }).input[0]!.text;
     expect(promptText).toContain("First inspect existing workspace edits and git status");
 
-    // completeSwarm via RosterManager stops coordinator and lingering working worker
-    await (manager as unknown as { roster: { completeSwarm: (id: string) => Promise<void> } }).roster.completeSwarm(swarmId);
+    await manager.handlePostMessage(coordCaller, { kind: "done", text: "[done] Integrated" });
     expect(store.getSwarm(swarmId)!.status).toBe("COMPLETED");
     expect(store.getMemberByInstanceId(swarmId, "coordinator#1")!.runState).toBe("stopped");
     expect(store.getMemberByInstanceId(swarmId, workerId)!.runState).toBe("stopped");

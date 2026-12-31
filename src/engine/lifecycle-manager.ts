@@ -351,46 +351,43 @@ export class LifecycleManager implements ILifecycleManager {
     const channelName = input.channel?.trim() || defaultChannel;
     const delivery: DeliveryMode = input.delivery ?? "queue";
 
-    const recipients = this.router.resolveRecipients({
+    const route = () => this.router.resolveRecipients({
       swarmId: swarm.swarmId,
       senderInstanceId: resolved.actorInstanceId,
       channel: channelName,
       text: trimmedText
     });
 
-    if ((delivery === "steer" || delivery === "interrupt") && caller.role === "worker") {
-      for (const r of recipients) {
-        if (!this.store.isAncestorOf(swarm.swarmId, caller.instanceId, r.member.instanceId)) {
-          throw new SwarmError(
-            "PERMISSION_DENIED",
-            `Worker "${caller.logicalName}" may only steer or interrupt its own helper descendants (rejected target: "${r.member.logicalName}").`,
-            { target: r.member.instanceId }
-          );
+    const publish = (recipients: ReturnType<typeof route>) => {
+      if ((delivery === "steer" || delivery === "interrupt") && caller.role === "worker") {
+        for (const r of recipients) {
+          if (!this.store.isAncestorOf(swarm.swarmId, caller.instanceId, r.member.instanceId)) {
+            throw new SwarmError(
+              "PERMISSION_DENIED",
+              `Worker "${caller.logicalName}" may only steer or interrupt its own helper descendants (rejected target: "${r.member.logicalName}").`,
+              { target: r.member.instanceId }
+            );
+          }
         }
       }
-    }
-
-    const record = this.store.appendMessage({
-      swarmId: swarm.swarmId,
-      channelName,
-      senderInstanceId: resolved.actorInstanceId,
-      senderName: resolved.actorName,
-      kind,
-      text: trimmedText,
-      artifacts: input.artifacts ?? [],
-      deliveryMode: delivery,
-      mentions: recipients.map((r) => ({ targetInstanceId: r.member.instanceId, mentionToken: r.mentionToken }))
-    });
-
-    if (caller.role === "coordinator") {
-      this.monitor?.recordCoordinatorActivity?.(swarm.swarmId);
-    }
-
-    this.store.resolveMonitorAlertsOnPost(swarm.swarmId, resolved.actorInstanceId);
-    if (caller.role === "coordinator" && kind === "done" && recipients.length === 0) {
-      this.store.clearMonitorAlertsForSwarm(swarm.swarmId);
-      await this.roster.completeSwarm(swarm.swarmId);
-    }
+      const record = this.store.appendMessage({
+        swarmId: swarm.swarmId,
+        channelName,
+        senderInstanceId: resolved.actorInstanceId,
+        senderName: resolved.actorName,
+        kind,
+        text: trimmedText,
+        artifacts: input.artifacts ?? [],
+        deliveryMode: delivery,
+        mentions: recipients.map((r) => ({ targetInstanceId: r.member.instanceId, mentionToken: r.mentionToken }))
+      });
+      if (caller.role === "coordinator") this.monitor?.recordCoordinatorActivity?.(swarm.swarmId);
+      this.store.resolveMonitorAlertsOnPost(swarm.swarmId, resolved.actorInstanceId);
+      return { record, recipients };
+    };
+    const { record, recipients } = kind === "done" && caller.role !== "user"
+      ? await this.roster.publishDone(swarm.swarmId, resolved.actorInstanceId, route, publish)
+      : publish(route());
 
     this.emitSse({ type: "message_posted", swarmId: swarm.swarmId, message: toWebMessageView(record) });
     const postResult = await this.turnDriver.dispatchToRecipients(swarm, record, recipients, delivery);

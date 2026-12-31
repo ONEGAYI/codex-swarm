@@ -631,6 +631,25 @@ describe("v0.4.1 Stage 1 & 2.5: board cursors, SQL pushdown, byte budget, steer,
     expect(wakeups.hasSteeredSeq("s1", w.instanceId, m5.seq)).toBe(false);
   });
 
+  it("does not restart a worker from a stale wake or retry after handoff", async () => {
+    const member = addWorker("dev");
+    const swarm = store.getSwarm("s1")!;
+    const { appServer, requests } = createFakeAppServer();
+    const wakeups = new WakeupScheduler(store, appServer, router,
+      { resume: vi.fn() } as unknown as WorkerTransport, () => {}, () => {}, 0, 0, 60_000, 60_000);
+    schedulers.push(wakeups);
+    store.appendMessage({
+      swarmId: "s1", senderInstanceId: "coordinator#1", senderName: "coordinator",
+      kind: "review", text: "@dev Next", mentions: [{ targetInstanceId: member.instanceId, mentionToken: "@dev" }]
+    });
+    wakeups.schedule("s1", member.instanceId, 0);
+    expect(wakeups.hasPendingStart(member)).toBe(true);
+    store.setSwarmStatus("s1", "COMPLETED");
+    await waitFor(() => !wakeups.hasPendingStart(member));
+    await wakeups.startWorkerTurnWithRecovery({ swarm, member, input: [] });
+    expect(requests).toHaveLength(0);
+  });
+
   it("1.5 Hybrid Pull: inlines <=2048c direct mention & own brief, indexes unrelated (capped to 20) & >2048c mentions, keeps mention #56+", async () => {
     const w = addWorker("weapons", { initialCursorSeq: 0 });
     const ownSmallBrief = store.appendMessage({

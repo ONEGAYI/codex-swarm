@@ -479,6 +479,8 @@ class MockWorkspaceManager implements IWorkspaceManager {
   public mockDirtyFiles: string[] = [];
   public mockAuditOutOfBounds: string[] = [];
 
+  public async preflightHandoff(): Promise<void> {}
+
   public async detectGitRepoRoot(cwd: string): Promise<string | null> {
     return cwd;
   }

@@ -144,8 +144,14 @@ export function buildWorkerAssignmentHeader(spec: WorkerAssignmentHeaderSpec): s
     `[swarm initial assignment #${spec.briefSeq} for @${spec.logicalName}]`,
     `Identity: "${spec.logicalName}" (${spec.instanceId}) | Parent: @${spec.parentName}`,
     `Workspace: ${spec.workspaceMode} (${spec.workspacePath}) | Sandbox: ${spec.sandboxMode}`,
+    ...(process.platform === "win32" && spec.sandboxMode !== "read-only"
+      ? ["For non-sensitive build outputs, never move files out of private temp directories: they can retain sandbox-only permissions. Create an exclusive temp file in the destination directory (e.g. tempfile.mkstemp(dir=...)), write, close, then atomically replace the output."]
+      : []),
     ...(process.platform === "win32" && spec.workspaceMode !== "inherit"
-      ? ["Keep the host's writable temporary directory for tools. Avoid redirecting TMP/TEMP into this checkout. Close only your own build servers and file handles before handoff; never change ACLs to clean up."]
+      ? [
+          "Keep the host's TMP/TEMP outside this checkout. Close your own build servers and handles before handoff.",
+          "On workspace_handoff failure, done was not posted. Fix only your own authorized outputs and retry, or send your parent a blocker. Never change ACLs or elevate."
+        ]
       : []),
     ...(spec.ownedPaths.length > 0
       ? [`Owned write paths: ${spec.ownedPaths.join(", ")} (do not modify files outside these paths)`]
