@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.4`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.10.0`).
 
 ---
 
@@ -28,6 +28,7 @@ src/
 │   ├── auth-tokens.ts              # Per-session UI bearer tokens & HMAC capability helpers
 │   ├── board-engine.ts             # Message posting, byte-budgeted read_board, & swarm_wait coordination
 │   ├── deterministic-monitor.ts    # Zero-token stall, unanswered mention, compaction, & cycle detector
+│   ├── git-worktrees.ts           # NUL-delimited Git registrations, branch ownership & lock state
 │   ├── lifecycle-manager.ts        # High-level orchestrator facade wiring store, transport, monitor, & workspaces
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
 │   ├── model-settings.ts           # Provider catalogs, parent defaults, speed selection and host readback
@@ -123,9 +124,11 @@ With `track: true`, the panel submits the batch once via `swarm_cleanup` and rea
 
 ## 5. Workspace Modes & Enforcement
 
-The coordinator's `bind` action keeps `swarms.cwd` as the host chat directory. While holding the roster lock, it creates a project-owned worktree or verifies an existing linked checkout. A single SQLite transaction updates `repo_root` (the integration root), `binding_json` (source, checkout, branch and initial commit) and the coordinator's `workspace_path`. Historical members retain their own paths. The first bind requires an active team without live workers or any isolated-worker history. Old and unbound teams use their original routing.
+The coordinator's `bind` action keeps `swarms.cwd` as the original chat directory. Before automatic creation it records the project, target, branch and commit in `pending_binding_json`. A retry verifies that exact Git registration instead of replacing files. One SQLite transaction publishes `repo_root` (the integration directory), `binding_json` and the coordinator's path and branch, then clears the intent. Old and unbound teams retain their original routing.
 
-`add` and `merge` re-read the binding under the same lock and check Git registration and the current branch. The branch may advance. Direct worker forks inherit the integration path; isolated checkouts start at its current `HEAD`. Coordinator merges, acceptance and rollback use this target. Worker cleanup only owns the managed worker directories and branch namespace, not the project’s integration worktree.
+An active team must retire its workers before binding. With an explicit `resume_swarm_id`, the same chat can continue its latest normally completed, unprotected read-only review. The store retires stopped reviewers without rewriting their paths and reactivates the coordinator in the binding transaction. A team with prior isolated workers cannot switch repositories.
+
+`add` and `merge` re-read the binding under the same lock and check Git registration and exclusive branch ownership. The branch may advance. Direct worker forks inherit the integration path; isolated checkouts start at its current `HEAD`. Coordinator merges, acceptance and rollback use this target. Worker cleanup only owns the managed worker directories and branch namespace, not the project’s integration worktree. For bound teams, registration and lock checks use the primary repository even when the integration directory has moved. If the registration cannot be verified, retain the worker checkout.
 
 On Windows, independent workers use `-XX:+PerfDisableSharedMem` at fork and resume unless the host or shell policy already configures JVM options. This avoids sandbox-owned HotSpot performance directories without modifying the global environment. A short-lived Windows PowerShell reader checks DELETE access via OPEN_EXISTING, never sets a deletion disposition, and skips reparse point traversal. Only workspace-only previews may omit blocked workspaces; full cleanup must retain the registry if any workspace is blocked. A rejected Git removal does not authorize recursive filesystem fallback.
 

@@ -206,10 +206,9 @@ export class StorageBatch {
             state.remaining--;
             state.removedBytes += item.bytes;
             state.remainingBytes -= item.bytes;
-            if (item.kind === "workspace" && completed === plan.workspaces.length) releaseWorkspaces?.();
           }
         },
-        coldHost
+        { coldHost, onWorkspacesDone: releaseWorkspaces }
       );
       return { ...target, status: plan.workspaceSkips.length ? "partial" : "ok", ...result };
     } catch (e) {

@@ -35,15 +35,15 @@ For a completed team flagged `repairCandidate`, run `verify_repair` with the exa
 
 ### Choose the integration checkout before writing
 
-Check `swarm{action:"status"}`. Initialize with `title` if necessary, then check the coordinator's `workspace_path`. If the chat is in a parent folder and the user named a project, locate its exact Git root using the project index or filesystem. When unambiguous, proceed in this chat without asking the user to choose an isolation mechanism. Skip binding for review-only work or when already in the intended isolated checkout.
+Check `swarm{action:"status"}`. Use `title` first only for a new team, then check the coordinator's `workspace_path`. If the chat is in a parent folder and the user named a project, locate its exact Git root using the project index or filesystem. When unambiguous, proceed in this chat without asking the user to choose an isolation mechanism. Skip binding for review-only work or when already in the intended isolated checkout.
 
-For a review → development handoff, collect the reviews and `kill` the finished `inherit` reviewers by name. Keep the team active: do not send the coordinator's closing `done`. Initial binding requires no live workers (including waiting workers) and no earlier `share`/`branch` workers. The board, plan and review history stay available.
+To continue a review, use `status` **before** creating a team. If `swarm_status` is `ACTIVE`, collect the reviews and `kill` finished `inherit` reviewers by name. If it is `COMPLETED` and the user wants to continue that read-only review, supply its exact `swarm_id` as `resume_swarm_id` in the bind call below, without a new `title`. Only this chat's latest normally completed, unprotected read-only team can resume. The board, plan and review history survive. Do not redirect teams with prior `share` or `branch` workers.
 
 Choose **one** `swarm` call. Both paths must resolve inside the original chat directory:
 - Create a dedicated integration tree from the project's committed `HEAD`: `{"action":"bind","repo_path":"tools/sample"}`.
-- Reuse a designated, registered linked checkout on its own local branch: `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}`. Never select the primary checkout as `worktree_path`.
+- Reuse a designated, registered linked checkout on an exclusive local branch: `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}`. Never select the primary checkout as `worktree_path`.
 
-Wait for `status:"bound"` before `add`. Compare `status.binding` and the coordinator's `workspace_path` to the receipt. Check `git -C <workspace_path> rev-parse --show-toplevel HEAD` and the branch. `base_commit` is the initial commit; later commits may advance `HEAD`. Repeating the same binding verifies it; do not redirect a bound team. **The chat shell does not change directories**. Use the returned path explicitly for edits, integration and checks. If binding fails, resolve the cause; never fall back to the primary checkout, use `owned_paths` to change roots, or launch a nested session.
+Wait for `status:"bound"` before `add`. Compare `status.binding` and the coordinator's `workspace_path` to the receipt. Check `git -C <workspace_path> rev-parse --show-toplevel HEAD` and the branch. `base_commit` is the initial commit; later commits may advance `HEAD`. Repeating the same binding verifies it; do not redirect a bound team. **The chat shell does not change directories**. Use the returned path explicitly for edits, integration and checks. If interrupted after worktree creation, retry the same call to verify the saved checkout and baseline. For other failures, resolve the cause; never fall back to the primary checkout, use `owned_paths` to change roots, or launch a nested session.
 
 ### Prepare contracts in the selected workspace
 

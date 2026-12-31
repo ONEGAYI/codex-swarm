@@ -117,6 +117,7 @@ export interface SwarmRecord {
   cwd: string;
   repoRoot: string | null;
   binding?: WorkspaceBinding;
+  pendingBinding?: WorkspaceBinding;
   title: string;
   status: SwarmStatus;
   coordinatorThreadId: string | null;
@@ -273,6 +274,7 @@ export interface SwarmToolInput {
   action: SwarmAction;
   repo_path?: string;
   worktree_path?: string;
+  resume_swarm_id?: string;
   name?: string;
   names?: string[];
   members?: SwarmAddMemberSpec[];
@@ -349,6 +351,7 @@ export interface SwarmMemberStatusView extends WorkerSettingsView {
 
 export interface SwarmStatusOutput {
   swarm_id: string;
+  swarm_status?: SwarmStatus;
   binding?: WorkspaceBinding;
   title: string;
   board_url: string;
@@ -748,8 +751,8 @@ export interface IWorkspaceManager {
       mergedCommitSha: string;
     }>;
   }>;
-  preflightSwarmCleanup?(swarmId: string, repoRoot: string | null): Promise<void>;
-  cleanupSwarmWorkspaces(swarmId: string, repoRoot: string | null): Promise<void>;
+  preflightSwarmCleanup?(swarmId: string, repoRoot: string | null, registry?: string): Promise<void>;
+  cleanupSwarmWorkspaces(swarmId: string, repoRoot: string | null, registry?: string): Promise<void>;
 }
 
 export interface IDeterministicMonitor {

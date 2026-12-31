@@ -760,6 +760,20 @@ it("keeps small deletions on the primary and never retries a submitted delete if
   }
 });
 
+it("releases workspace ownership before deleting history even without progress reporting", async () => {
+  const { service, swarmId, dir, deleted } = await setup("share");
+  const plan = await service.plan(swarmId, "all");
+  const released: string[][] = [];
+  await service.execute(plan, true, undefined, undefined, {
+    onWorkspacesDone: () => {
+      expect(fs.existsSync(dir)).toBe(false);
+      released.push([...deleted]);
+    }
+  });
+  expect(released).toEqual([[]]);
+  expect(deleted).toEqual(["worker", "template"]);
+});
+
 it("processes the next team's workspace while waiting for an earlier team's history", async () => {
   const { batch, libs, store, calls, behavior, run } = await parallelFixture(true);
   let release!: () => void;

@@ -484,7 +484,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           const writeStore = new SwarmStore(paths.sqlitePath);
           try {
             const workspaces = new WorkspaceManager({ store: writeStore, swarmHome });
-            await workspaces.cleanupSwarmWorkspaces(swarmId, swarm.repoRoot);
+            await workspaces.cleanupSwarmWorkspaces(swarmId, swarm.repoRoot, swarm.binding?.repo_path);
             writeStore.deleteSwarm(swarmId);
           } finally {
             writeStore.close();

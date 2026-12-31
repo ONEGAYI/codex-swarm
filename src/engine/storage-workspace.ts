@@ -6,6 +6,7 @@ import { canonicalizePath } from "../shared/paths.js";
 import type { MemberRecord, SwarmRecord } from "../shared/contracts.js";
 import { getSwarmPaths } from "../shared/constants.js";
 import { assertRemovable, RemovalBlocked } from "./removal-check.js";
+import { parseWorktrees } from "./git-worktrees.js";
 
 import { assertCachePath, inspectWorkspace, type CacheEntry } from "./storage-cache.js";
 
@@ -79,6 +80,7 @@ export interface WorkspaceTarget {
   mode: "share" | "branch";
   branch: string;
   repo: string | null;
+  registry?: string;
 }
 
 // The user's choice covers the entire managed directory, not a particular Git snapshot.
@@ -89,20 +91,20 @@ export function workspaceTarget(home: string, team: SwarmRecord, m: MemberRecord
     dir,
     mode: m.workspaceMode === "share" ? "share" : "branch",
     branch: m.gitBranch!,
-    repo: team.repoRoot
+    repo: team.repoRoot,
+    ...(team.binding ? { registry: team.binding.repo_path } : {})
   };
 }
 
-async function registrationFor({ dir, repo, mode }: WorkspaceTarget) {
+async function registrationFor({ dir, repo: integrationRoot, registry, mode }: WorkspaceTarget) {
+  const repo = registry ?? integrationRoot;
   if (mode === "share" && repo && fs.existsSync(path.join(repo, ".git"))) {
+    if (registry && !same(registry, canonicalizePath(registry))) throw Error("原仓库的 Git 登记路径已变更");
     // Only modify the original repo's own registration. No status, diff or ancestry checks.
     const list = await git(repo, "worktree", "list", "--porcelain", "-z");
-    const registration = list.split("\0\0").find((record) => {
-      const first = record.split("\0")[0];
-      return first?.startsWith("worktree ") && same(first.slice(9), dir);
-    });
+    const registration = parseWorktrees(list).find(entry => same(entry.root, dir));
     if (registration) {
-      if (registration.split("\0").some(field => field === "locked" || field.startsWith("locked ")))
+      if (registration.locked)
         throw new RemovalBlocked([{ path: dir, code: "GIT_LOCKED", reason: "Git 工作树已锁定",
           suggestion: "请先核对锁定原因，由维护者解除锁定后再预览。" }]);
       if (same(dir, repo) || !fs.lstatSync(path.join(dir, ".git")).isFile())
@@ -110,6 +112,7 @@ async function registrationFor({ dir, repo, mode }: WorkspaceTarget) {
       return registration;
     }
   }
+  if (mode === "share" && registry) throw Error("无法核验原仓库的 Git 工作树登记：" + dir);
 }
 
 export async function checkWorkspaceRemoval(target: WorkspaceTarget) {
@@ -118,12 +121,13 @@ export async function checkWorkspaceRemoval(target: WorkspaceTarget) {
 }
 
 export async function removeWorkspace(target: WorkspaceTarget, beforeRemoval: () => Promise<void>) {
-  const { dir, repo, branch } = target;
+  const { dir, branch } = target;
+  const repo = target.registry ?? target.repo;
   const registration = await registrationFor(target);
   await beforeRemoval();
   if (registration && repo) {
     await git(repo, "worktree", "remove", "--force", dir);
-    if (registration.split("\0").includes("branch refs/heads/" + branch)) {
+    if (registration.ref === "refs/heads/" + branch) {
       await git(repo, "branch", "-D", "--", branch);
     }
     return;

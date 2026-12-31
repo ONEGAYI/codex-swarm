@@ -247,8 +247,11 @@ try {
     });
     const review = await title(d, "Review");
     await call(d, "post_message", { kind: "review", text: "Ready to implement" });
-    const binding = await call(d, "swarm", { action: "bind", repo_path: "tools/sample" });
+    await call(d, "post_message", { kind: "done", text: "Review complete" });
+    assert.equal((await status(d)).swarm_status, "COMPLETED");
+    const binding = await call(d, "swarm", { action: "bind", repo_path: "tools/sample", resume_swarm_id: review.swarm_id });
     const bound = await status(d);
+    assert.equal(bound.swarm_status, "ACTIVE");
     assert.equal(binding.swarm_id, review.swarm_id);
     assert.equal(bound.members[0].workspace_path, binding.workspace_path);
     assert.equal(bound.members[0].git_branch, binding.git_branch);

@@ -659,7 +659,10 @@ export class StorageManager {
 
   async execute(
     plan: Plan, discardWorkspaces: boolean, onWrite?: () => void, report?: ReportItem,
-    coldHost?: Pick<IAppServerClient, "request" | "isConnected">
+    { coldHost, onWorkspacesDone }: {
+      coldHost?: Pick<IAppServerClient, "request" | "isConnected">;
+      onWorkspacesDone?: () => void;
+    } = {}
   ) {
     const { id, scope } = plan;
     if (this.busy.has(id)) throw Error("正在清理该团队");
@@ -707,6 +710,7 @@ export class StorageManager {
         removedBytes += bytes;
         report?.("removed", step);
       }
+      onWorkspacesDone?.();
       const allowed = new Set(plan.threads.map(t => t.id));
       for (const item of plan.threads) {
         const step: CleanupItem = { kind: "history", name: item.id, bytes: item.bytes };

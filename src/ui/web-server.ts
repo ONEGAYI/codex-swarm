@@ -230,6 +230,7 @@ function createReadOnlyStoreOrchestrator(
       }));
       const status: SwarmStatusOutput = {
         swarm_id: swarm.swarmId,
+        swarm_status: swarm.status,
         ...(swarm.binding ? { binding: swarm.binding } : {}),
         title: swarm.title,
         board_url: getBoardUrl(swarm.swarmId),

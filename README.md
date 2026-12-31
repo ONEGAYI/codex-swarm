@@ -6,7 +6,7 @@ English | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.9.4-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.10.0-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -189,12 +189,12 @@ With the chat open in `Projects/` and the repository in `Projects/tools/sample/`
 
 > $swarm Implement the reviewed spec in tools/sample. Keep the review board and use an isolated integration worktree.
 
-The coordinator initializes the team with `title` if needed. For an active review team, finish and retire the `inherit` reviewers by name without closing the team. Then choose **one** `swarm` call:
+Start with `status`. For an active team, retire finished `inherit` reviewers by name. To continue this chat’s latest normally completed read-only review, include `resume_swarm_id` in the bind call using the exact `swarm_id` from `status`. Use `title` first only for a new team. Choose **one** `swarm` call:
 
 | Goal | Arguments |
 | --- | --- |
 | Create a worktree from the project's current commit | `{"action":"bind","repo_path":"tools/sample"}` |
-| Reuse a designated linked worktree of that repository | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
+| Reuse a designated linked worktree on an exclusive branch of that repository | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
 
 Paths resolve inside the original chat directory. Automatic creation uses its `.worktrees/` directory (which must be ignored if the chat is inside Git). Uncommitted edits stay in the primary checkout. Direct `inherit` workers use the integration directory; `share` and `branch` start from its current `HEAD`. Coordinator merges and acceptance commands run there, too.
 

@@ -518,6 +518,19 @@ try {
   assert.equal(await app.getByRole("progressbar").getAttribute("value"), "54");
   assert.ok(await view.evaluate(el => el.scrollWidth <= el.clientWidth));
   await snap("parallel-cleanup");
+  parallelPreview = {
+    ...parallelPreview, stage: "finished", active: [], finishedAt: Date.now(),
+    remaining: 0, completed: 240, excludedTeams: 1,
+    results: [
+      { library: "current", id: "excluded", status: "skipped", reason: "预览时排除" },
+      { library: "current", id: "planned", status: "ok" }
+    ]
+  };
+  await show("预览时排除");
+  const details = await app.locator(".result details p").allTextContents();
+  assert.match(details[0], /planned/);
+  assert.match(details[1], /excluded/);
+  await snap("cleanup-receipt");
   assert.deepEqual(errors, []);
   console.log(
     "PASS: packaged panel · storage, archive/restore, tracked Rust cleanup, lost read, remount without resubmitting, agent handoff and explicit delete"

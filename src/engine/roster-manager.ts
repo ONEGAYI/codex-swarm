@@ -202,6 +202,7 @@ export class RosterManager {
       .map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
     return {
       swarm_id: freshSwarm.swarmId,
+      swarm_status: freshSwarm.status,
       ...(freshSwarm.binding ? { binding: freshSwarm.binding } : {}),
       title: freshSwarm.title,
       board_url: this.deps.getBoardUrl(freshSwarm.swarmId),
@@ -446,6 +447,7 @@ export class RosterManager {
   }
 
   private async verifyBinding(swarm: SwarmRecord): Promise<void> {
+    if (swarm.pendingBinding) throw new SwarmError("PERMISSION_DENIED", "Finish the pending bind before dispatch.", { ...swarm.pendingBinding });
     const binding = swarm.binding;
     if (!binding) return;
     const coordinator = this.deps.store.getMemberByInstanceId(swarm.swarmId, COORDINATOR_INSTANCE_ID);
@@ -457,29 +459,36 @@ export class RosterManager {
 
   public async handleBind(caller: CallerContext, input: SwarmToolInput): Promise<SwarmBindOutput> {
     const { store } = this.deps;
-    if (caller.role !== "coordinator" ||
-        (caller.codexThreadId && store.findMemberByThreadId(caller.codexThreadId)?.role === "worker")) {
+    if (caller.role !== "coordinator" || (caller.codexThreadId && store.isStorageChild(caller.codexThreadId))) {
       throw new SwarmError("PERMISSION_DENIED", "Only the coordinator can bind an integration workspace.");
     }
     const repoPath = input.repo_path?.trim();
     if (!repoPath) throw new SwarmError("INVALID_NAME", "bind requires repo_path.");
-    const team = store.findCoordinatorSwarm(caller, false);
-    if (!team || (caller.swarmId && caller.swarmId !== team.swarmId)) {
-      throw new SwarmError("MEMBER_NOT_FOUND", "Create the team with action='title' before binding.");
+    const requested = input.resume_swarm_id;
+    const team = store.findCoordinatorSwarm(caller, !!requested);
+    if (!team || (caller.swarmId && caller.swarmId !== team.swarmId) || (requested && team.swarmId !== requested)) {
+      throw new SwarmError("MEMBER_NOT_FOUND", "Check status. Bind an active team or name this chat's completed review with resume_swarm_id.");
     }
     const swarmId = team.swarmId;
-    return this.withRosterLock(swarmId, async () => {
+    const bind = () => this.withRosterLock(swarmId, async (): Promise<SwarmBindOutput> => {
       const swarm = store.getSwarm(swarmId);
-      if (swarm?.status !== "ACTIVE") throw new SwarmError("MEMBER_NOT_FOUND", "No active swarm.");
-      if (!swarm.binding) store.assertCanBind(swarmId);
+      if (!swarm || (swarm.status !== "ACTIVE" && !(requested && swarm.status === "COMPLETED" && !swarm.binding))) {
+        throw new SwarmError("MEMBER_NOT_FOUND", "No eligible team for this binding.");
+      }
+      const resume = requested && !swarm.binding ? caller : undefined;
+      if (!swarm.binding) store.assertCanBind(swarmId, resume);
       const binding = await this.resolveBinding(swarm, repoPath, input.worktree_path);
       if (!swarm.binding) {
-        const coordinator = store.bindWorkspace(swarmId, binding);
+        const coordinator = store.bindWorkspace(swarmId, binding, resume);
         this.deps.workspaceOps.resetBaseline(swarmId);
+        this.deps.onSwarmActivated?.(swarmId);
         this.deps.emitMemberUpdated(coordinator);
       }
       return { status: "bound", swarm_id: swarmId, ...binding };
     });
+    // Resuming a review competes with a new title/add for this chat's one active team.
+    const owner = caller.codexThreadId ? "thread:" + caller.codexThreadId : "bridge:" + caller.bridgeSessionId;
+    return requested ? this.withRosterLock(owner, bind) : bind();
   }
 
   public async handleModels(caller: CallerContext, includeHidden: boolean, providerOverride?: string): Promise<SwarmModelsOutput> {
@@ -1641,7 +1650,7 @@ export class RosterManager {
     }
 
     // Do not remove history first if the workspace is already known to be blocked.
-    await this.deps.workspaces.preflightSwarmCleanup?.(swarmId, swarm.repoRoot);
+    await this.deps.workspaces.preflightSwarmCleanup?.(swarmId, swarm.repoRoot, swarm.binding?.repo_path);
     let deletedThreads = 0;
     const templateId = swarm.workerTemplateThreadId;
     // Attached forks must be removed before their sources.
@@ -1660,7 +1669,7 @@ export class RosterManager {
       }
     }
 
-    await this.deps.workspaces.cleanupSwarmWorkspaces(swarmId, swarm.repoRoot);
+    await this.deps.workspaces.cleanupSwarmWorkspaces(swarmId, swarm.repoRoot, swarm.binding?.repo_path);
     this.deps.workspaceOps.clearSwarm(swarmId, allMembers);
     this.deps.store.deleteSwarm(swarmId);
     return { deletedThreads, swarmId };

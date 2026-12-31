@@ -1,3 +1,9 @@
+// The API prepends preview exclusions. Keep executed teams (even late skips)
+// in plan order and show exclusions last, just like the confirmation panel.
+export function cleanupReceiptRows(results, excludedTeams = 0) {
+  return results.slice(excludedTeams).concat(results.slice(0, excludedTeams));
+}
+
 export function storageView(root, call, back) {
   const el = (id) => root.getElementById(id);
   const set = (id, value) => (el(id).textContent = value);
@@ -256,7 +262,7 @@ export function storageView(root, call, back) {
     const details = node("details", "");
     details.append(node("summary", "操作明细"));
     details.open = count("ok") !== results.length;
-    for (const r of results)
+    for (const r of cleanupReceiptRows(results, progress?.excludedTeams))
       details.append(
         node("p", label(r) + " · " + (r.reason || r.blockers?.map(describe).join("；") || "已完成"))
       );

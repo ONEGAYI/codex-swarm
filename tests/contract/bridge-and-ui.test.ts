@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -28,6 +29,7 @@ import type {
 import { CODEX_SWARM_VERSION } from "../../src/shared/constants.js";
 import { SwarmError } from "../../src/shared/errors.js";
 import { SwarmStore } from "../../src/store/swarm-store.js";
+import { checkWorkspaceRemoval, workspaceTarget } from "../../src/engine/storage-workspace.js";
 import { runSqliteTuiWatch, runTuiWatch } from "../../src/ui/tui-watch.js";
 import { SwarmWebServer } from "../../src/ui/web-server.js";
 
@@ -970,6 +972,65 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     expect(fs.readFileSync(path.join(repo, "spec.txt"), "utf8")).toBe("user edits");
   });
 
+  it("continues only the named completed read-only review and leaves its old workers retired", async () => {
+    const { call, repo, cwd, server, swarm_id } = await bindingHarness();
+    const review = await call({ action: "add", name: "reviewer", brief: "Read the spec", sandbox: "read-only" });
+    server.store.updateMemberRuntime(swarm_id, review.added[0].instance_id, { activeTurnId: null, runState: "waiting" });
+    await call({ kind: "review", text: "All reviewed" }, "post_message");
+    await call({ kind: "done", text: "Closing review" }, "post_message");
+    const bind = { action: "bind", repo_path: repo, resume_swarm_id: swarm_id } as const;
+    expect(await call({ action: "bind", repo_path: repo })).toHaveProperty("error_code");
+    expect(await call({ ...bind, resume_swarm_id: "other" })).toHaveProperty("error_code");
+    const stranger = { role: "coordinator", cwd, codexThreadId: "other", bridgeSessionId: "other" } as const;
+    await expect(server.lifecycle.handleSwarmTool(stranger, bind)).rejects.toMatchObject({ code: "MEMBER_NOT_FOUND" });
+    server.store.setSwarmStatus(swarm_id, "ARCHIVED");
+    expect(await call(bind)).toHaveProperty("error_code");
+    server.store.setSwarmStatus(swarm_id, "COMPLETED");
+    expect(fs.existsSync(path.join(cwd, ".worktrees"))).toBe(false);
+    const bound = await call(bind);
+    expect(bound).toMatchObject({ status: "bound", swarm_id });
+    expect(await call(bind)).toEqual(bound);
+    expect(await call({ action: "status" })).toMatchObject({ swarm_status: "ACTIVE", swarm_id, title: "Spec review" });
+    expect(server.store.getSwarm(swarm_id)?.plan?.goal.title).toBe("Ship");
+    expect((await call({ since: 0 }, "read_board")).messages).toContainEqual(expect.objectContaining({ text: "All reviewed" }));
+    const next = await call({ action: "add", name: "reviewer", brief: "Review code" });
+    expect(next.added[0]).toMatchObject({ generation: 2, workspace_path: bound.workspace_path });
+  });
+
+  it("does not reopen a completed development team for a review handoff", async () => {
+    const { call, repo, server, swarm_id } = await bindingHarness();
+    const dev = await call({ action: "add", name: "dev", brief: "Develop" });
+    server.store.updateMemberRuntime(swarm_id, dev.added[0].instance_id, { activeTurnId: null, runState: "waiting" });
+    await call({ action: "kill", name: "dev" });
+    await call({ kind: "done", text: "Done" }, "post_message");
+    expect(await call({ action: "bind", repo_path: repo, resume_swarm_id: swarm_id })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(await call({ action: "status" })).toMatchObject({ swarm_id, swarm_status: "COMPLETED" });
+  });
+
+  it("finishes a pending bind after a failed database write without replacing the checkout or its draft", async () => {
+    const { call, cwd, repo, base, swarm_id } = await bindingHarness();
+    const target = path.join(cwd, ".worktrees", "swarm-" + swarm_id.slice(0, 12));
+    const db = new DatabaseSync(path.join(path.dirname(cwd), "home", "state-v3.sqlite"));
+    const bind = { action: "bind", repo_path: repo };
+    try {
+      db.exec("CREATE TRIGGER reject_receipt BEFORE UPDATE OF binding_json ON swarms BEGIN SELECT RAISE(ABORT,'test failure'); END");
+      expect(await call(bind)).toHaveProperty("error_code");
+      expect((await call({ action: "status" })).binding).toBeUndefined();
+      expect(git(target, "rev-parse", "HEAD")).toBe(base);
+      db.exec("DROP TRIGGER reject_receipt");
+    } finally {
+      db.close();
+    }
+    fs.writeFileSync(path.join(target, "draft.txt"), "keep");
+    git(repo, "commit", "-qm", "later", "--allow-empty");
+    const branch = git(target, "branch", "--show-current");
+    git(target, "switch", "-qc", "unrelated");
+    expect(await call(bind)).toHaveProperty("error_code");
+    git(target, "switch", "-q", branch);
+    expect(await call(bind)).toMatchObject({ status: "bound", base_commit: base, workspace_path: target });
+    expect(fs.readFileSync(path.join(target, "draft.txt"), "utf8")).toBe("keep");
+  });
+
   it("serializes binding with dispatch, preserves occupied destinations and keeps the integration branch after cleanup", async () => {
     const { call, cwd, repo, base, server, swarm_id } = await bindingHarness();
     const target = path.join(cwd, ".worktrees", "swarm-" + swarm_id.slice(0, 12));
@@ -994,6 +1055,38 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     await server.lifecycle.cleanSwarm(swarm_id);
     expect(git(target, "rev-parse", "HEAD")).toBe(base);
     expect(git(target, "branch", "--show-current")).toBe(receipt.git_branch);
+  });
+
+  it("rejects a binding whose branch is also checked out elsewhere, including after binding", async () => {
+    const { call, repo, cwd } = await bindingHarness();
+    const duplicate = path.join(cwd, "duplicate");
+    git(repo, "worktree", "add", "--force", "-q", duplicate, "main");
+    const bind = { action: "bind", repo_path: repo };
+    expect(await call({ ...bind, worktree_path: duplicate })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    const tree = await call(bind);
+    git(repo, "worktree", "add", "--force", "-q", path.join(cwd, "second"), tree.git_branch);
+    expect(await call({ action: "add", name: "dev", brief: "Develop" })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(await call({ action: "merge", name: "dev" })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+  });
+
+  it("checks locked worker registrations against the primary even after the integration tree moves", async () => {
+    const { call, cwd, repo, server, swarm_id } = await bindingHarness();
+    const bound = await call({ action: "bind", repo_path: repo });
+    const { added } = await call({ action: "add", name: "dev", workspace: "share", brief: "Develop" });
+    const dev = server.store.updateMemberRuntime(swarm_id, added[0].instance_id, { activeTurnId: null, runState: "waiting" });
+    await call({ kind: "done", text: "Complete" }, "post_message");
+    git(repo, "worktree", "lock", "--reason", "operator", dev.workspacePath);
+    git(repo, "worktree", "move", bound.workspace_path, path.join(cwd, "moved"));
+    const team = server.store.getSwarm(swarm_id)!;
+    const target = workspaceTarget(path.join(path.dirname(cwd), "home"), team, dev)!;
+    await expect(checkWorkspaceRemoval(target)).rejects.toThrow(/锁定|locked/i);
+    await expect(server.lifecycle.cleanSwarm(swarm_id)).rejects.toThrow(/锁定|locked/i);
+    expect(server.store.getSwarm(swarm_id)?.status).toBe("COMPLETED");
+    expect(fs.existsSync(path.join(dev.workspacePath, ".git"))).toBe(true);
+    fs.renameSync(repo, repo + "-moved");
+    await expect(checkWorkspaceRemoval(target)).rejects.toThrow(/登记/);
+    await expect(server.lifecycle.cleanSwarm(swarm_id)).rejects.toThrow(/登记/);
+    expect(fs.existsSync(path.join(dev.workspacePath, ".git"))).toBe(true);
   });
 
   it("binds an existing integration checkout and uses its own HEAD for inherit, share, branch and gated merge", async () => {

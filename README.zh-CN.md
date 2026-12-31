@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.9.4-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.10.0-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -189,16 +189,16 @@ $swarm 先落地共享类型与契约文件，再按 inherit + owned_paths 一�
 
 > $swarm 在 tools/sample 里实现刚审完的规格，保留审查记录，用独立集成树开发。
 
-协调者会在当前团队调用 `bind`，不用切换聊天目录。新建团队先用 `title` 初始化。下面两种调用**二选一**：
+协调者先用 `status` 确认当前团队，再选择一种 `bind` 调用。只有新建团队才先用 `title` 初始化。
 
 | 目标 | 传给 `swarm` 的参数 |
 | --- | --- |
 | 从项目当前提交新建集成树 | `{"action":"bind","repo_path":"tools/sample"}` |
-| 复用已指定的同仓库独立工作树 | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
+| 复用同仓库中独占分支的指定工作树 | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
 
 新树位于聊天目录的 `.worktrees/` 下，不带入主树未提交的修改。`inherit` 成员直接在集成树工作，`share` 和 `branch` 从集成树当时的 `HEAD` 派生。协调者的 `merge` 和验收命令也在集成树执行。清理成员不会删除集成树。
 
-从只读审查转开发时，先收齐结论、结束已完成的审查成员，保留运行中的团队。用 `status.binding` 查看实际路径、分支和初始提交。详见[工作树绑定与排错](docs/shared-host.zh-CN.md#在当前聊天绑定集成树)。
+如果只读审查已正常收尾，协调者在绑定时将 `resume_swarm_id` 设为 `status` 返回的原团队 ID，即可在同一聊天接着开发。用 `status.binding` 查看路径、分支和初始提交。详见[工作树绑定与排错](docs/shared-host.zh-CN.md#在当前聊天绑定集成树)。
 
 ### MCP 工具概览
 

@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS swarms (
   cwd TEXT NOT NULL,
   repo_root TEXT,
   binding_json TEXT,
+  pending_binding_json TEXT,
   title TEXT NOT NULL,
   status TEXT NOT NULL,
   coordinator_thread_id TEXT,
@@ -207,6 +208,7 @@ function rowToSwarm(r: SqlRow): SwarmRecord {
     cwd: String(r.cwd),
     repoRoot: (r.repo_root as string | null) ?? null,
     ...(r.binding_json ? { binding: JSON.parse(String(r.binding_json)) as WorkspaceBinding } : {}),
+    ...(r.pending_binding_json ? { pendingBinding: JSON.parse(String(r.pending_binding_json)) as WorkspaceBinding } : {}),
     title: String(r.title),
     status: r.status as SwarmStatus,
     coordinatorThreadId: (r.coordinator_thread_id as string | null) ?? null,
@@ -353,6 +355,9 @@ export class SwarmStore {
         if (!swarms.some((column) => column.name === "binding_json")) {
           this.db.exec("ALTER TABLE swarms ADD COLUMN binding_json TEXT;");
         }
+        if (!swarms.some((column) => column.name === "pending_binding_json")) {
+          this.db.exec("ALTER TABLE swarms ADD COLUMN pending_binding_json TEXT;");
+        }
         if (!swarms.some((column) => column.name === "owner_pid")) this.db.exec("ALTER TABLE swarms ADD COLUMN owner_pid INTEGER;");
         if (!swarms.some((column) => column.name === "worker_template_thread_id")) {
           this.db.exec("ALTER TABLE swarms ADD COLUMN worker_template_thread_id TEXT;");
@@ -498,13 +503,22 @@ export class SwarmStore {
   }
 
   // Check both before creating a checkout and inside the write transaction.
-  public assertCanBind(swarmId: string): void {
+  public assertCanBind(swarmId: string, resume?: Extract<CallerContext, { role: "coordinator" }>): void {
     const team = this.requireSwarm(swarmId);
-    if (team.status !== "ACTIVE" || team.binding) {
-      throw new SwarmError("PERMISSION_DENIED", "Only an active, unbound team can change workspace.");
+    if (team.status !== (resume ? "COMPLETED" : "ACTIVE") || team.binding) {
+      throw new SwarmError("PERMISSION_DENIED", "Team state changed. Check status before binding.");
     }
     const workers = this.listMembers(swarmId).filter(m => m.role === "worker");
-    const live = workers.filter(m => m.phase !== "KILLED");
+    if (resume) {
+      const coordinator = this.requireMember(swarmId, COORDINATOR_INSTANCE_ID);
+      if (this.findCoordinatorSwarm(resume, true)?.swarmId !== swarmId ||
+          coordinator.runState !== "stopped" || coordinator.activeTurnId || !this.closingPostTime(team) ||
+          workers.some(m => m.sandboxMode !== "read-only")) {
+        throw new SwarmError("PERMISSION_DENIED", "Only the latest normally completed read-only review in this chat can resume.");
+      }
+      this.assertNotProtected(swarmId);
+    }
+    const live = workers.filter(m => m.phase !== "KILLED" && !(resume && m.runState === "stopped" && !m.activeTurnId));
     if (live.length) {
       throw new SwarmError("MEMBER_NOT_IDLE", "Finish and retire active workers before binding. Review history is retained.",
         { workers: live.map(m => m.instanceId) });
@@ -515,12 +529,31 @@ export class SwarmStore {
     }
   }
 
-  public bindWorkspace(swarmId: string, binding: WorkspaceBinding): MemberRecord {
+  public reserveBinding(swarmId: string, intent: WorkspaceBinding): void {
+    const result = this.db.prepare(`UPDATE swarms SET pending_binding_json=?
+      WHERE swarm_id=? AND binding_json IS NULL AND pending_binding_json IS NULL`).run(JSON.stringify(intent), swarmId);
+    if (!result.changes) throw new SwarmError("PERMISSION_DENIED", "Another bind is in progress. Check status and retry.");
+  }
+
+  public bindWorkspace(swarmId: string, binding: WorkspaceBinding, resume?: Extract<CallerContext, { role: "coordinator" }>): MemberRecord {
     return this.tx(() => {
-      this.assertCanBind(swarmId);
+      this.assertCanBind(swarmId, resume);
       const now = Date.now();
-      this.db.prepare("UPDATE swarms SET repo_root=?, binding_json=?, updated_at_ms=? WHERE swarm_id=?")
-        .run(binding.workspace_path, JSON.stringify(binding), now, swarmId);
+      if (resume) {
+        // Preserve the review generations for replay, but never wake them in the old directory.
+        this.db.prepare(`UPDATE members SET phase='KILLED', is_current_alias=0, run_state='killed',
+          left_after_seq=?, updated_at_ms=? WHERE swarm_id=? AND role='worker' AND phase='RUNNING'`)
+          .run(this.requireSwarm(swarmId).headSeq, now, swarmId);
+        this.db.prepare("UPDATE members SET run_state='working' WHERE swarm_id=? AND instance_id=?")
+          .run(swarmId, COORDINATOR_INSTANCE_ID);
+        this.db.prepare("UPDATE swarms SET status='ACTIVE', bridge_session_id=? WHERE swarm_id=?")
+          .run(resume.bridgeSessionId, swarmId);
+      }
+      const receipt = JSON.stringify(binding);
+      const result = this.db.prepare(`UPDATE swarms SET repo_root=?, binding_json=?, pending_binding_json=NULL, updated_at_ms=?
+        WHERE swarm_id=? AND (pending_binding_json IS NULL OR pending_binding_json=?)`)
+        .run(binding.workspace_path, receipt, now, swarmId, receipt);
+      if (!result.changes) throw new SwarmError("PERMISSION_DENIED", "The pending workspace changed. Retry the original bind.");
       this.db.prepare("UPDATE members SET workspace_path=?, git_branch=?, updated_at_ms=? WHERE swarm_id=? AND instance_id=?")
         .run(binding.workspace_path, binding.git_branch, now, swarmId, COORDINATOR_INSTANCE_ID);
       return this.requireMember(swarmId, COORDINATOR_INSTANCE_ID);
@@ -733,16 +766,20 @@ export class SwarmStore {
     if (until === -1 || until > Date.now()) throw new Error("团队处于保留期，请先在存储管理中解除保护");
   }
 
-  // Keep this snapshot internal: the team record may contain the live board token.
-  public repairState(id: string) {
-    const team = this.requireSwarm(id);
+  private closingPostTime(team: SwarmRecord): number | null {
     const done = this.db.prepare(
       `SELECT created_at_ms FROM messages WHERE swarm_id=? AND seq=? AND kind='done'
        AND sender_instance_id=? AND mentions_json='[]'
        AND NOT EXISTS (SELECT 1 FROM messages WHERE swarm_id=? AND seq>?)`
-    ).get(id, team.headSeq, COORDINATOR_INSTANCE_ID, id, team.headSeq);
+    ).get(team.swarmId, team.headSeq, COORDINATOR_INSTANCE_ID, team.swarmId, team.headSeq);
+    return done ? Number(done.created_at_ms) : null;
+  }
+
+  // Keep this snapshot internal: the team record may contain the live board token.
+  public repairState(id: string) {
+    const team = this.requireSwarm(id);
     return {
-      team, members: this.listMembers(id), doneAt: done ? Number(done.created_at_ms) : null,
+      team, members: this.listMembers(id), doneAt: this.closingPostTime(team),
       protection: this.protectionRevision(id), until: this.protectedUntil(id), archive: this.archiveTime(id),
       reused: !!team.coordinatorThreadId && !!this.findActiveSwarmByCoordinatorThread(team.coordinatorThreadId)
     };
