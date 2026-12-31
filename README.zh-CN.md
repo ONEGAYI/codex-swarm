@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.11.0-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.12.0-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -185,22 +185,24 @@ codex-swarm doctor
 $swarm 先落地共享类型与契约文件，再按 inherit + owned_paths 一次性批量启动 core、api 和 ui 成员（如存在重叠改动则使用 share worktree）；集成完成后启动只读 verifier 进行对抗式评审并汇总验证结果。
 ```
 
-### 在总目录开聊，去子仓库开发
+### 在当前聊天绑定任意本地项目
 
-例如，当前聊天在 `Projects/`，目标仓库是 `Projects/tools/sample/`。直接说：
+聊天在 `app/`，要去同级仓 `food/` 开发，直接说：
 
-> $swarm 在 tools/sample 里实现刚审完的规格，保留审查记录，用独立集成树开发。
+> $swarm 去 ../food 实现刚审完的规格，沿用审查记录，不动两个主树。
 
-协调者先用 `status` 确认当前团队，再选择一种 `bind` 调用。只有新建团队才先用 `title` 初始化。
+协调者用 `status` 确认团队，新团队才先用 `title`。下列调用任选一个。相对路径以原聊天目录为基准，也可以用跨盘绝对路径。
 
 | 目标 | 传给 `swarm` 的参数 |
 | --- | --- |
-| 从项目当前提交新建集成树 | `{"action":"bind","repo_path":"tools/sample"}` |
-| 复用同仓库中独占分支的指定工作树 | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
+| 给一个路径，自动识别仓库、工作树或普通目录 | `{"action":"bind","workspace_path":"../food"}` |
+| 只复用现有的独立 Git 工作树 | `{"action":"bind","worktree_path":"../../build/food"}` |
+| 从指定主仓当前提交新建集成树 | `{"action":"bind","repo_path":"tools/sample"}` |
+| 复用工作树并校验归属 | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
 
-新树位于聊天目录的 `.worktrees/` 下，不带入主树未提交的修改。`inherit` 成员直接在集成树工作，`share` 和 `branch` 从集成树当时的 `HEAD` 派生。协调者的 `merge` 和验收命令也在集成树执行。清理成员不会删除集成树。
+`workspace_path` 指向主树时，从已提交的 `HEAD` 创建集成树；指向独立工作树时，复用它的分支和现场。绑定整仓时可用 `inherit`、`share`、`branch` 和 `merge`。普通目录和 Git 子目录只用 `inherit`，不会扩大到整仓。主树里的子目录会映射到集成树的同名位置。
 
-如果只读审查已正常收尾，协调者在绑定时将 `resume_swarm_id` 设为 `status` 返回的原团队 ID，即可在同一聊天接着开发。用 `status.binding` 查看路径、分支和初始提交。详见[工作树绑定与排错](docs/shared-host.zh-CN.md#在当前聊天绑定集成树)。
+用 `status.binding.workspace_path` 确认实际工作位置。绑定不改变聊天终端的目录或权限。每个团队固定一个目标；接续已正常收尾的只读审查时，传入原团队的 `resume_swarm_id`。详见[工作树绑定与排错](docs/shared-host.zh-CN.md#在当前聊天绑定集成树)。
 
 ### MCP 工具概览
 

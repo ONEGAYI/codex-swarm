@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import fs from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { anyPathWithinRoot, canonicalizePath, isPathWithinRoots } from "../shared/paths.js";
+import { activeWorkspace, anyPathWithinRoot, canonicalizePath, isPathWithinRoots } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
 import type { IAppServerClient, MemberRecord, SwarmRecord } from "../shared/contracts.js";
 import { CLEANUP_PREVIEW_TTL_MS, getSwarmPaths } from "../shared/constants.js";
@@ -215,7 +215,7 @@ export class StorageManager {
       scope: "recover",
       unloaded,
       title: team.title,
-      projectPath: team.repoRoot ?? team.cwd,
+      projectPath: activeWorkspace(team),
       originId: team.coordinatorThreadId,
       count,
       updated: team.updatedAtMs,
@@ -318,7 +318,7 @@ export class StorageManager {
             ? "永久保留"
             : "保留至 " + new Date(protectedUntil).toLocaleDateString("zh-CN");
       // Discover by the plugin registry. An archived/missing chat is metadata, never a prerequisite.
-      const projectPath = team.repoRoot ?? team.cwd;
+      const projectPath = activeWorkspace(team);
       const originId = team.coordinatorThreadId;
       const origin = originId && index?.get(originId);
       const originState =
@@ -557,7 +557,7 @@ export class StorageManager {
       id,
       scope,
       title: team.title,
-      projectPath: team.repoRoot ?? team.cwd,
+      projectPath: activeWorkspace(team),
       originId: team.coordinatorThreadId,
       revision: team.updatedAtMs,
       status: team.status,

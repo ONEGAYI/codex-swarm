@@ -269,7 +269,7 @@ function createReadOnlyStoreOrchestrator(
         throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarmId}" does not exist.`, { swarmId });
       }
       const roots = new Set<string>([canonicalizePath(swarm.cwd)]);
-      if (swarm.repoRoot) roots.add(canonicalizePath(swarm.repoRoot));
+      if (swarm.repoRoot && !swarm.binding) roots.add(canonicalizePath(swarm.repoRoot));
       if (swarmHome) {
         const paths = getSwarmPaths(swarmHome);
         roots.add(path.join(paths.worktreesDir, swarmId));
@@ -296,7 +296,8 @@ export function resolveBoardFrame(orchestrator: ISwarmOrchestrator, swarmId: str
     return { error: "Missing or invalid path parameter", status: 400 };
   }
 
-  const baseCwd = orchestrator.getSwarmSnapshot(swarmId).swarm.cwd;
+  const { swarm } = orchestrator.getSwarmSnapshot(swarmId);
+  const baseCwd = swarm.binding?.workspace_path ?? swarm.cwd;
   const allowedRoots = orchestrator.getAllowedRootsForSwarm(swarmId);
 
   const resolvedCandidate = isWindowsOrPosixAbsolute(rawPath)

@@ -19,6 +19,7 @@ import type {
   ChannelRecord,
   DeliveryMode,
   EffortLevel,
+  GitWorkspaceBinding,
   MemberRecord,
   MemberRole,
   MemberRunState,
@@ -35,7 +36,7 @@ import type {
   WorkspaceMode
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
-import { normalizeOwnedPattern } from "../shared/paths.js";
+import { boundGitRoot, normalizeOwnedPattern } from "../shared/paths.js";
 
 type ChannelActor = {
   swarmId: string;
@@ -208,7 +209,7 @@ function rowToSwarm(r: SqlRow): SwarmRecord {
     cwd: String(r.cwd),
     repoRoot: (r.repo_root as string | null) ?? null,
     ...(r.binding_json ? { binding: JSON.parse(String(r.binding_json)) as WorkspaceBinding } : {}),
-    ...(r.pending_binding_json ? { pendingBinding: JSON.parse(String(r.pending_binding_json)) as WorkspaceBinding } : {}),
+    ...(r.pending_binding_json ? { pendingBinding: JSON.parse(String(r.pending_binding_json)) as GitWorkspaceBinding } : {}),
     title: String(r.title),
     status: r.status as SwarmStatus,
     coordinatorThreadId: (r.coordinator_thread_id as string | null) ?? null,
@@ -529,7 +530,7 @@ export class SwarmStore {
     }
   }
 
-  public reserveBinding(swarmId: string, intent: WorkspaceBinding): void {
+  public reserveBinding(swarmId: string, intent: GitWorkspaceBinding): void {
     const result = this.db.prepare(`UPDATE swarms SET pending_binding_json=?
       WHERE swarm_id=? AND binding_json IS NULL AND pending_binding_json IS NULL`).run(JSON.stringify(intent), swarmId);
     if (!result.changes) throw new SwarmError("PERMISSION_DENIED", "Another bind is in progress. Check status and retry.");
@@ -550,12 +551,13 @@ export class SwarmStore {
           .run(resume.bridgeSessionId, swarmId);
       }
       const receipt = JSON.stringify(binding);
+      const repoRoot = boundGitRoot(binding);
       const result = this.db.prepare(`UPDATE swarms SET repo_root=?, binding_json=?, pending_binding_json=NULL, updated_at_ms=?
         WHERE swarm_id=? AND (pending_binding_json IS NULL OR pending_binding_json=?)`)
-        .run(binding.workspace_path, receipt, now, swarmId, receipt);
+        .run(repoRoot, receipt, now, swarmId, receipt);
       if (!result.changes) throw new SwarmError("PERMISSION_DENIED", "The pending workspace changed. Retry the original bind.");
       this.db.prepare("UPDATE members SET workspace_path=?, git_branch=?, updated_at_ms=? WHERE swarm_id=? AND instance_id=?")
-        .run(binding.workspace_path, binding.git_branch, now, swarmId, COORDINATOR_INSTANCE_ID);
+        .run(binding.workspace_path, binding.git_branch ?? null, now, swarmId, COORDINATOR_INSTANCE_ID);
       return this.requireMember(swarmId, COORDINATOR_INSTANCE_ID);
     });
   }

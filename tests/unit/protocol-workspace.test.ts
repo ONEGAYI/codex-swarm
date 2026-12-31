@@ -523,6 +523,10 @@ describe("engine/workspace-manager", () => {
         ownedPaths: ["src/parser/**"]
       });
       expect(audit.outOfBoundsFiles).toEqual(["README.md", "untracked.txt"]);
+      const scoped = path.join(repoRoot, "src", "parser");
+      expect(await manager.listDirtyFiles(scoped)).toEqual(["index.ts"]);
+      expect(await manager.auditOwnedPathsDiff({ workspacePath: scoped, ownedPaths: ["index.ts"] }))
+        .toEqual({ outOfBoundsFiles: [] });
     } finally {
       store.close();
     }

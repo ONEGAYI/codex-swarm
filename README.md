@@ -6,7 +6,7 @@ English | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.11.0-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.12.0-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -185,22 +185,24 @@ Invoke `$swarm` explicitly in Codex CLI or Codex Desktop App when a task benefit
 $swarm Write shared contracts and types first, then add core, api, and ui in one batch using inherit + owned_paths (or share worktrees for overlapping refactors); once integrated, spawn an adversarial verifier for peer review and summarize the verified results.
 ```
 
-### Work on a child repository from a parent-folder chat
+### Bind a local project from any chat
 
-With the chat open in `Projects/` and the repository in `Projects/tools/sample/`, ask:
+With the chat open in `app/`, ask:
 
-> $swarm Implement the reviewed spec in tools/sample. Keep the review board and use an isolated integration worktree.
+> $swarm Implement the reviewed spec in ../food. Keep the board and leave both primary checkouts alone.
 
-Start with `status`. For an active team, retire finished `inherit` reviewers by name. To continue this chat’s latest normally completed read-only review, include `resume_swarm_id` in the bind call using the exact `swarm_id` from `status`. Use `title` first only for a new team. Choose **one** `swarm` call:
+Check `status` first. Use `title` only for a new team. Choose **one** call. Relative paths start at the original chat directory; absolute paths can point to another drive.
 
 | Goal | Arguments |
 | --- | --- |
-| Create a worktree from the project's current commit | `{"action":"bind","repo_path":"tools/sample"}` |
-| Reuse a designated linked worktree on an exclusive branch of that repository | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
+| Detect a repo, worktree or ordinary directory by path | `{"action":"bind","workspace_path":"../food"}` |
+| Require an existing linked Git checkout | `{"action":"bind","worktree_path":"../../build/food"}` |
+| Create an integration tree from a primary checkout's current commit | `{"action":"bind","repo_path":"tools/sample"}` |
+| Reuse a linked checkout and check its owner | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
 
-Paths resolve inside the original chat directory. Automatic creation uses its `.worktrees/` directory (which must be ignored if the chat is inside Git). Uncommitted edits stay in the primary checkout. Direct `inherit` workers use the integration directory; `share` and `branch` start from its current `HEAD`. Coordinator merges and acceptance commands run there, too.
+`workspace_path` isolates a primary checkout at committed `HEAD` or reuses a linked checkout in place. Whole checkouts support `inherit`, `share`, `branch` and gated `merge`. Plain folders and Git subdirectories support `inherit` only. A subdirectory of the primary maps to its committed counterpart in the integration tree.
 
-Use `status.binding` for the path, branch and initial commit. Set the working directory of shell commands explicitly. Initial binding requires no live workers or past isolated workers. A team cannot switch targets once bound. Worker cleanup leaves the integration worktree and branch intact.
+Check `status.binding.workspace_path` and set the shell's working directory explicitly. Binding does not grant permissions. Each team has one fixed target. Retire finished reviewers before binding; to continue this chat's latest normally completed read-only review pass its exact `swarm_id` as `resume_swarm_id`.
 
 ### MCP Tool Surface
 

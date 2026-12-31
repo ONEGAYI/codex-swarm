@@ -1,7 +1,7 @@
 interface:
   display_name: "Swarm"
-  short_description: "Coordinate workers, bind a child repository in this chat, and integrate work in an isolated Git worktree"
+  short_description: "Bind a local folder or Git worktree from any chat and coordinate workers"
   brand_color: "#0F766E"
-  default_prompt: "Use $swarm in this chat. Verify the project and bind an integration worktree when needed before writing, then assign cohesive work with inherit + owned_paths or isolated worktrees and verify the integrated result."
+  default_prompt: "Use $swarm in this chat. Bind the requested local workspace even outside the chat directory. Verify the target, choose inherit for a folder or isolated worktrees for a whole repository, and verify the result."
 policy:
   allow_implicit_invocation: false

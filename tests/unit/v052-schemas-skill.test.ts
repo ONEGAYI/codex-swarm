@@ -112,10 +112,16 @@ describe("v0.5.2 tool schemas, worker tool surface, and skill/doc parity", () =>
   it("keeps integration binding coordinator-only and its examples executable", () => {
     const input = { action: "bind", repo_path: "tools/sample" };
     const existing = { ...input, worktree_path: ".worktrees/sample" };
+    const anywhere = { action: "bind", workspace_path: "../food" };
+    const linked = { action: "bind", worktree_path: "../../build/food" };
+    expect(parseSwarmToolInput(anywhere)).toEqual(anywhere);
+    expect(parseSwarmToolInput(linked)).toEqual(linked);
     expect(parseSwarmToolInput(input)).toEqual(input);
     expect(parseSwarmToolInput(existing)).toEqual(existing);
     for (const invalid of [
       { action: "bind" }, { ...input, repo_path: " " }, { ...input, worktree_path: " " },
+      { ...anywhere, workspace_path: " " }, { ...anywhere, repo_path: "foo" }, { ...linked, workspace_path: "foo" },
+      { ...anywhere, action: "add" }, { ...anywhere, owned_paths: ["foo"] },
       { ...input, workspace: "inherit" }, { ...input, force: true }, { ...existing, action: "add" },
       { action: "status", worktree_path: "wrong" }, { action: "title", resume_swarm_id: "wrong" }
     ]) expect(() => parseSwarmToolInput(invalid)).toThrow();
@@ -123,7 +129,7 @@ describe("v0.5.2 tool schemas, worker tool surface, and skill/doc parity", () =>
     const worker = WORKER_MCP_TOOL_DEFINITIONS.find(t => t.name === "swarm")!.inputSchema.properties;
     expect(props.action).toMatchObject({ enum: expect.arrayContaining(["bind"]) });
     expect(worker.action).not.toMatchObject({ enum: expect.arrayContaining(["bind"]) });
-    for (const field of ["repo_path", "worktree_path", "resume_swarm_id"]) {
+    for (const field of ["workspace_path", "repo_path", "worktree_path", "resume_swarm_id"]) {
       expect(props).toHaveProperty(field);
       expect(worker).not.toHaveProperty(field);
     }
@@ -131,7 +137,7 @@ describe("v0.5.2 tool schemas, worker tool surface, and skill/doc parity", () =>
       const body = fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
       expect(body).toContain("resume_swarm_id");
       const examples = body.match(/\{\s*"action"\s*:\s*"bind"[^{}]*\}/g) ?? [];
-      expect(examples.map(line => parseSwarmToolInput(JSON.parse(line))), file).toEqual([input, existing]);
+      expect(examples.map(line => parseSwarmToolInput(JSON.parse(line))), file).toEqual([anywhere, linked, input, existing]);
     }
   });
 

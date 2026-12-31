@@ -128,6 +128,7 @@ export class LifecycleManager implements ILifecycleManager {
       deps.coordinatorLeaseMs ?? COORDINATOR_WAIT_LEASE_MS,
       {
         postSystemMessage: (swarmId, text) => this.postSystemMessage(swarmId, text),
+        verifyBinding: swarm => this.roster.verifyBinding(swarm),
         hasTurnCompleted: (turnId) => this.turnDriver.hasTurnCompleted(turnId),
         onError: (entry) => {
           if (!this.swarmHome) return;
@@ -234,7 +235,7 @@ export class LifecycleManager implements ILifecycleManager {
       path.join(paths.worktreesDir, swarmId),
       path.join(paths.clonesDir, swarmId)
     ]);
-    if (swarm.repoRoot) roots.add(canonicalizePath(swarm.repoRoot));
+    if (swarm.repoRoot && !swarm.binding) roots.add(canonicalizePath(swarm.repoRoot));
     for (const m of this.store.listMembers(swarmId, { includeKilled: true })) {
       roots.add(canonicalizePath(m.workspacePath));
     }

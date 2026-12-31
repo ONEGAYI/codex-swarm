@@ -1,5 +1,5 @@
 import path from "node:path";
-import { canonicalizePath, isFileMatchedByOwnedPaths, normalizeRepoRelativePath } from "../shared/paths.js";
+import { activeWorkspace, canonicalizePath, isFileMatchedByOwnedPaths, normalizeRepoRelativePath } from "../shared/paths.js";
 import type { IWorkspaceManager, MemberRecord, SwarmRecord } from "../shared/contracts.js";
 import type { SwarmStore } from "../store/swarm-store.js";
 
@@ -96,7 +96,7 @@ export class WorkspaceOps {
     if (!this.workspaces.listDirtyFiles) {
       return;
     }
-    const workspaceRoot = swarm.repoRoot ?? swarm.cwd;
+    const workspaceRoot = activeWorkspace(swarm);
     const dirtyFiles = await this.workspaces
       .listDirtyFiles(workspaceRoot);
     const existing = this.swarmBaselineDirtyFiles.get(swarm.swarmId) ?? new Set<string>();
@@ -130,7 +130,7 @@ export class WorkspaceOps {
   ): void {
     const member = this.store.getMemberByInstanceId(swarmId, workerId);
     const swarm = this.store.getSwarm(swarmId);
-    const resolvedRoot = root ?? member?.workspacePath ?? swarm?.repoRoot ?? swarm?.cwd ?? "";
+    const resolvedRoot = root ?? member?.workspacePath ?? (swarm ? activeWorkspace(swarm) : "");
     const normalized = paths
       .map((file) =>
         resolvedRoot ? toRepoRelativePosixPath(file, resolvedRoot) : normalizeRepoRelativePath(file)

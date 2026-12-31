@@ -58,6 +58,7 @@ const WAKEUP_MAX_IMPORTANT_CONTEXT_LINES = 8;
 const IMPORTANT_UNRELATED_KINDS = new Set(["contract", "decision", "blocker"]);
 
 export interface WakeupSchedulerOptions {
+  verifyBinding?: (swarm: SwarmRecord) => Promise<void>;
   postSystemMessage?: (swarmId: string, text: string) => Promise<unknown>;
   onError?: (entry: Record<string, unknown>) => void;
   hasTurnCompleted?: (turnId: string) => boolean;
@@ -270,6 +271,11 @@ export class WakeupScheduler {
       const member = this.store.getMemberByInstanceId(swarm.swarmId, params.member.instanceId);
       if (!member || member.phase !== "RUNNING" || !member.threadId ||
           this.store.getSwarm(swarm.swarmId)?.status !== "ACTIVE") return { alreadyBusy: true };
+      if (swarm.binding?.workspace_path === member.workspacePath) {
+        await this.options.verifyBinding?.(swarm);
+        if (this.shuttingDown || this.store.getMemberByInstanceId(swarm.swarmId, member.instanceId)?.phase !== "RUNNING" ||
+            this.store.getSwarm(swarm.swarmId)?.status !== "ACTIVE") return { alreadyBusy: true };
+      }
       const startRpc = async (): Promise<{ turn: { id: string } }> =>
         this.appServer.request<{ turn: { id: string } }>("turn/start", {
           threadId: member.threadId!,

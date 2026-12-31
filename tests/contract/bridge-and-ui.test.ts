@@ -35,7 +35,7 @@ import { SwarmError } from "../../src/shared/errors.js";
 import { SwarmStore } from "../../src/store/swarm-store.js";
 import { checkWorkspaceRemoval, workspaceTarget } from "../../src/engine/storage-workspace.js";
 import { runSqliteTuiWatch, runTuiWatch } from "../../src/ui/tui-watch.js";
-import { SwarmWebServer } from "../../src/ui/web-server.js";
+import { resolveBoardFrame, SwarmWebServer } from "../../src/ui/web-server.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -907,11 +907,12 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true }).trim();
   }
 
-  async function bindingHarness() {
+  async function bindingHarness(gitChat = false) {
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "swarm-bind-")));
     tempDirs.push(dir);
-    const cwd = path.join(dir, "Projects");
-    const repo = path.join(cwd, "tools", "sample repo");
+    const projects = path.join(dir, "Projects");
+    const cwd = gitChat ? path.join(projects, "app") : projects;
+    const repo = gitChat ? path.join(projects, "food") : path.join(projects, "tools", "sample repo");
     fs.mkdirSync(repo, { recursive: true });
     git(repo, "init", "-q", "-b", "main");
     git(repo, "config", "user.name", "Swarm Test");
@@ -920,6 +921,11 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     git(repo, "add", "spec.txt");
     git(repo, "commit", "-qm", "spec");
     const base = git(repo, "rev-parse", "HEAD");
+    if (gitChat) {
+      git(projects, "init", "-q", "-b", "main", cwd);
+      git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "app");
+      fs.writeFileSync(path.join(cwd, "draft.txt"), "unrelated work");
+    }
     const stdin = new PassThrough(), stdout = new PassThrough();
     const server = await startSwarmMcpServer({
       stdin, stdout, cwd, swarmHome: path.join(dir, "home"), enableWebUi: false,
@@ -936,7 +942,7 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     }
     const { swarm_id } = await call({ action: "title", title: "Spec review", plan: { goal: { title: "Ship" } } });
     expect(swarm_id).toBeTruthy();
-    return { call, cwd, repo, base, server, swarm_id };
+    return { call, cwd, repo, base, server, swarm_id, dir };
   }
 
   it.runIf(process.platform === "win32")("keeps an inaccessible worker handoff open until the creating worker can retry", async () => {
@@ -1051,6 +1057,145 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     expect((await call({ since: 0 }, "read_board")).messages).toContainEqual(expect.objectContaining({ text: "Keep the spec" }));
     expect(git(repo, "branch", "--show-current")).toBe("main");
     expect(fs.readFileSync(path.join(repo, "spec.txt"), "utf8")).toBe("user edits");
+  });
+
+  it("binds a sibling repository from a Git chat without requiring ignored paths in either checkout", async () => {
+    const { call, cwd, repo, base, server, swarm_id, dir } = await bindingHarness(true);
+    fs.writeFileSync(path.join(repo, "spec.txt"), "draft");
+    const receipt = await call({ action: "bind", repo_path: "../food" });
+    expect(receipt).toMatchObject({ status: "bound", repo_path: repo, base_commit: base });
+    const wt = receipt.workspace_path;
+    for (const root of [cwd, repo, path.join(dir, "home")]) expect(wt.startsWith(root + path.sep)).toBe(false);
+    expect(git(wt, "rev-parse", "HEAD")).toBe(base);
+    expect(fs.readFileSync(path.join(wt, "spec.txt"), "utf8")).toBe("approved");
+    expect(await call({ action: "bind", workspace_path: repo })).toEqual(receipt);
+    expect(await call({ action: "bind", repo_path: repo })).toEqual(receipt);
+    expect(server.store.getSwarm(swarm_id)).toMatchObject({ cwd, repoRoot: wt });
+    expect(git(cwd, "status", "--porcelain")).toBe("?? draft.txt");
+    expect(git(repo, "status", "--porcelain")).toBe("M spec.txt");
+    expect(git(repo, "branch", "--show-current")).toBe("main");
+    expect(fs.existsSync(path.join(cwd, ".worktrees"))).toBe(false);
+    expect(fs.existsSync(path.join(repo, ".worktrees"))).toBe(false);
+    await call({ kind: "done", text: "Done" }, "post_message");
+    await server.lifecycle.cleanSwarm(swarm_id);
+    expect(git(wt, "rev-parse", "HEAD")).toBe(base);
+  });
+
+  it("binds an external linked checkout by one path and pins its actual branch and repository", async () => {
+    const { call, repo, base, cwd, dir } = await bindingHarness(true);
+    const target = path.join(dir, "交付 目录");
+    git(repo, "worktree", "add", "-qb", "release", target);
+    fs.writeFileSync(path.join(target, "draft.txt"), "keep");
+    const receipt = await call({ action: "bind", workspace_path: target });
+    expect(receipt).toMatchObject({ status: "bound", workspace_path: target, repo_path: repo, base_commit: base, git_branch: "release" });
+    expect(await call({ action: "bind", repo_path: "../food", worktree_path: "../../交付 目录" })).toEqual(receipt);
+    expect(await call({ action: "bind", worktree_path: target })).toEqual(receipt);
+    expect(await call({ action: "bind", workspace_path: cwd })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect((await call({ action: "add", name: "reader", sandbox: "read-only", brief: "Inspect" })).added[0].workspace_path).toBe(target);
+    git(target, "switch", "-qc", "changed");
+    expect(await call({ action: "add", name: "editor", brief: "Edit" })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(fs.readFileSync(path.join(target, "draft.txt"), "utf8")).toBe("keep");
+    expect(git(cwd, "status", "--porcelain")).toBe("?? draft.txt");
+  });
+
+  it("binds an ordinary directory for inherit only and never falls back to the original Git repository", async () => {
+    const { call, cwd, repo, dir, server, swarm_id } = await bindingHarness(true);
+    const target = path.join(dir, "notes");
+    fs.mkdirSync(target);
+    const bind = { action: "bind", workspace_path: "../../notes" };
+    const receipt = await call(bind);
+    expect(receipt).toMatchObject({ status: "bound", kind: "directory", workspace_path: target });
+    expect(await call(bind)).toEqual(receipt);
+    expect(await call({ action: "bind", repo_path: repo })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(server.store.getSwarm(swarm_id)).toMatchObject({ cwd, repoRoot: null });
+    expect((await call({ action: "status" })).members[0]).toMatchObject({ workspace_path: target, git_branch: null });
+    for (const workspace of ["share", "branch"]) {
+      expect(await call({ action: "add", members: [
+        { name: "first", workspace: "inherit", brief: "Read" }, { name: "second", workspace, brief: "Build" }
+      ] })).toMatchObject({ error_code: "PERMISSION_DENIED", message: expect.stringMatching(/inherit/) });
+    }
+    expect((await call({ action: "status" })).members).toHaveLength(1);
+    expect(await call({ action: "merge", name: "editor" })).toHaveProperty("error_code");
+    expect(await call({ action: "add", name: "editor", brief: "Write", owned_paths: ["../app"] })).toHaveProperty("error_code");
+    expect(await call({ action: "add", name: "editor", brief: "Write", owned_paths: ["notes.md"] }))
+      .toMatchObject({ added: [{ workspace_path: target, workspace_mode: "inherit", sandbox: "workspace-write" }] });
+    fs.renameSync(target, target + "-moved");
+    fs.mkdirSync(target);
+    expect(await call(bind)).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(await call({ action: "add", name: "next", brief: "Write" })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(fs.readdirSync(target)).toEqual([]);
+    expect(git(cwd, "status", "--porcelain")).toBe("?? draft.txt");
+  });
+
+  it("rechecks a changed external directory before waking or resuming an existing member", async () => {
+    const { call, dir, server, swarm_id } = await bindingHarness(true);
+    const target = path.join(dir, "notes");
+    fs.mkdirSync(target);
+    await call({ action: "bind", workspace_path: target });
+    const { added } = await call({ action: "add", name: "editor", brief: "Write" });
+    const member = server.store.updateMemberRuntime(swarm_id, added[0].instance_id, { activeTurnId: null, runState: "waiting" });
+    fs.renameSync(target, target + "-moved");
+    fs.mkdirSync(target);
+    const requests = vi.spyOn(server.appServer, "request");
+    try {
+      await call({ kind: "question", text: "@editor Continue." }, "post_message");
+      await vi.waitFor(() => {
+        const next = server.store.getMemberByInstanceId(swarm_id, member.instanceId)!;
+        expect(next.runState).not.toBe("waiting");
+        expect(next).toMatchObject({ runState: "stopped", lastDeliveredSeq: member.lastDeliveredSeq });
+      }, { timeout: 4000 });
+      expect(await call({ action: "model", name: "editor", model: member.model })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+      expect(requests.mock.calls.map(args => args[0])).not.toContain("turn/start");
+      expect(requests.mock.calls.map(args => args[0])).not.toContain("thread/resume");
+    } finally {
+      requests.mockRestore();
+    }
+  });
+
+  it("honors a Git subdirectory without widening it to the whole checkout or writing in the primary", async () => {
+    const { call, repo, server, swarm_id } = await bindingHarness(true);
+    const nested = path.join(repo, "recipes");
+    fs.mkdirSync(nested);
+    const bind = { action: "bind", workspace_path: "../food/recipes" };
+    fs.writeFileSync(path.join(nested, "item.txt"), "input");
+    expect(await call(bind)).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(git(repo, "branch", "--list", "swarm-integration/*")).toBe("");
+    git(repo, "add", "recipes");
+    git(repo, "commit", "-qm", "add recipes");
+    const receipt = await call(bind);
+    expect(receipt).toMatchObject({ status: "bound", repo_path: repo });
+    expect(receipt.workspace_path).not.toBe(nested);
+    expect(receipt.workspace_path).toBe(path.join(receipt.checkout_path, "recipes"));
+    expect(await call(bind)).toEqual(receipt);
+    const frame = path.join(receipt.workspace_path, "menu.png");
+    fs.writeFileSync(frame, "test");
+    expect(resolveBoardFrame(server.lifecycle, swarm_id, "menu.png")).toMatchObject({ realPath: frame });
+    expect(resolveBoardFrame(server.lifecycle, swarm_id, "../menu.png")).toMatchObject({ status: 403 });
+    expect(await call({ action: "add", name: "dev", brief: "Edit" }))
+      .toMatchObject({ added: [{ workspace_path: receipt.workspace_path }] });
+    expect(await call({ action: "add", name: "helper", workspace: "share", brief: "Build" }))
+      .toMatchObject({ error_code: "PERMISSION_DENIED", message: expect.stringMatching(/inherit/) });
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("rejects ambiguous, redirected and worker-owned locations before creating any checkout", async () => {
+    const { call, repo, dir, cwd } = await bindingHarness(true);
+    const managed = path.join(dir, "home", "clones", "other", "author-1");
+    git(repo, "clone", "-q", repo, managed);
+    const workerTree = path.join(dir, "home", "worktrees", "other", "fake-1");
+    git(repo, "worktree", "add", "-qb", "not-worker-named", workerTree);
+    const alias = path.join(dir, "alias");
+    fs.symlinkSync(managed, alias, process.platform === "win32" ? "junction" : "dir");
+    for (const args of [
+      { workspace_path: path.join(dir, "missing") }, { workspace_path: path.join(cwd, "draft.txt") },
+      { workspace_path: managed }, { repo_path: managed }, { workspace_path: alias },
+      { workspace_path: workerTree }, { repo_path: repo, worktree_path: workerTree },
+      { workspace_path: path.join(repo, ".git") }, { worktree_path: repo },
+      { repo_path: repo, worktree_path: path.join(dir, "missing") }
+    ]) expect(await call({ action: "bind", ...args }), JSON.stringify(args)).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect((await call({ action: "status" })).binding).toBeUndefined();
+    expect(git(managed, "branch", "--list", "swarm-integration/*")).toBe("");
+    expect(fs.existsSync(path.join(dir, "missing"))).toBe(false);
   });
 
   it("continues only the named completed read-only review and leaves its old workers retired", async () => {
@@ -1171,12 +1316,12 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
   });
 
   it("binds an existing integration checkout and uses its own HEAD for inherit, share, branch and gated merge", async () => {
-    const { call, cwd, repo, base } = await bindingHarness();
-    const integration = path.join(cwd, "integration");
+    const { call, cwd, repo, base, dir } = await bindingHarness(true);
+    const integration = path.join(dir, "integration");
     git(repo, "worktree", "add", "-q", "-b", "feature", integration, base);
     git(integration, "commit", "-qm", "integration only", "--allow-empty");
     const head = git(integration, "rev-parse", "HEAD");
-    const bound = await call({ action: "bind", repo_path: repo, worktree_path: "integration" });
+    const bound = await call({ action: "bind", repo_path: repo, worktree_path: "../../integration" });
     expect(bound).toMatchObject({ status: "bound", workspace_path: integration, git_branch: "feature", base_commit: head });
     const batch = await call({ action: "add", members: [
       { name: "common", brief: "read shared", workspace: "inherit", sandbox: "read-only" },
@@ -1203,6 +1348,7 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     expect(git(integration, "rev-parse", "HEAD")).toBe(accepted.merged_commit_sha);
     expect(git(repo, "rev-parse", "HEAD")).toBe(base);
     expect(git(repo, "status", "--porcelain")).toBe("");
+    expect(git(cwd, "status", "--porcelain")).toBe("?? draft.txt");
     expect(fs.existsSync(path.join(repo, "a.txt"))).toBe(false);
   });
 
@@ -1215,11 +1361,9 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     git(other, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "other");
     const foreign = path.join(cwd, "foreign");
     git(other, "worktree", "add", "-q", "-b", "foreign", foreign);
-    const outside = path.join(path.dirname(cwd), "outside");
-    git(repo, "worktree", "add", "-q", "-b", "outside", outside);
     for (const input of [
       { ...bind, worktree_path: repo }, { ...bind, worktree_path: foreign },
-      { ...bind, worktree_path: "../outside" }, { ...bind, repo_path: cwd },
+      { ...bind, worktree_path: "../missing" }, { ...bind, repo_path: cwd },
       { ...bind, repo_path: path.dirname(cwd) }
     ]) {
       expect(await call(input)).toMatchObject({ error_code: "PERMISSION_DENIED" });

@@ -4,20 +4,32 @@
 
 ## 在当前聊天绑定集成树
 
-假设聊天从 `Projects/` 打开，要开发的仓库在 `tools/sample/`。先用 `status` 确认团队；只有新任务才先用 `title` 创建团队。总目录本身不需要是 Git 仓库。
+从 `app/` 打开的聊天也能去同级仓 `food/` 开发。直接说“用 $swarm 绑定 ../food，保留审查记录”。如果已有独立工作树，直接给那棵树的路径。无需改从共同父目录开聊。
 
-1. **从审查转开发**：运行中的团队先收齐结论，用 `kill` 按名字结束已完成的 `inherit` 成员。如果本聊天最近一次只读审查已正常收尾（`swarm_status: "COMPLETED"`），在下一步的参数中加上 `"resume_swarm_id":"实际团队 ID"`，ID 取自 `status.swarm_id`。绑定成功后沿用原计划、消息和频道，停止的审查成员仅保留历史。不能借此重开归档、受保护或有可写成员的已结束团队。
-2. **选择项目**：调用 `swarm`，参数为 `{"action":"bind","repo_path":"tools/sample"}`。`repo_path` 指向主检出根，默认从其当前提交创建 `.worktrees/swarm-<短 ID>`，分支名为 `swarm-integration/<团队 ID>`。若已指定独立集成树，改用 `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}`，起点是该树自己的当前提交。
-3. **核对回执**：成功返回 `status: "bound"`。用 `status.binding` 核对 `repo_path`、`workspace_path`、`git_branch` 和 `base_commit`。最后一项记录绑定时的提交，后续开发可以正常推进分支。聊天本身不切目录，协调者需显式在 `workspace_path` 下编辑、构建和验证。
-4. **派工和合并**：`inherit` 直接共享集成树，`owned_paths` 仍用仓库相对路径。`share` 和 `branch` 从集成树最新的已提交版本派生，不会复制未提交文件。协调者的 `merge`、`acceptance_cmd` 与失败回滚都以集成树为目标。集成树和分支由项目保留，不随成员或团队清理。
+先用 `status` 确认团队，新任务才用 `title` 创建团队。一次选择一种调用，所有相对路径都从**原聊天目录**解析，也可用任意已授权的本地绝对路径，包括其他盘。
+
+| 想做什么 | `swarm` 参数 |
+| --- | --- |
+| 自动识别同级项目 | `{"action":"bind","workspace_path":"../food"}` |
+| 复用另一处已有的独立树 | `{"action":"bind","worktree_path":"../../build/food"}` |
+| 指定主仓并新建集成树 | `{"action":"bind","repo_path":"tools/sample"}` |
+| 复用指定工作树，并校验它属于哪个仓库 | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
+
+**一个路径如何处理**：`workspace_path` 指向主仓时，以已提交的 `HEAD` 新建独立集成树；指向已登记、独占本地分支的独立树时，保留原有修改。指向普通目录时，回执含 `kind: "directory"`，原地共享。指定 Git 子目录时，`checkout_path` 是集成树根，`workspace_path` 是其中的对应子目录。普通目录和 Git 子目录只支持 `inherit`，`owned_paths` 相对所选位置填写。不要用绝对路径或 `..` 作为租约。
+
+**新树在哪里**：非 Git 总目录和已忽略 `.worktrees/` 的本项目优先使用聊天目录下的 `.worktrees/swarm-<短 ID>`。从其他 Git 仓库跨仓开发，或本仓未忽略该目录时，在 Swarm 状态目录旁的 `<状态目录名>-integrations/` 下创建，不改任何仓库的忽略规则。新分支名为 `swarm-integration/<团队 ID>`。清理团队不会删除集成树或分支。
+
+**核对回执再派工**：用 `status.binding` 和协调者的 `workspace_path` 确认实际工作目录。Git 仓再核对 `git -C <workspace_path> rev-parse --show-toplevel HEAD` 和分支，`base_commit` 只记录绑定时的提交。绑定整仓后，`share` 和 `branch` 从集成树最新提交派生，协调者的 `merge`、验收和失败回滚也在该树执行。绑定不会改变聊天终端目录或授予额外权限。
 
 | 遇到的情况 | 处理方式 |
 | --- | --- |
-| 路径或仓库不匹配 | 两个路径都相对原聊天目录解析，也可用其范围内的绝对路径。复用目标必须是该仓库已登记、独占本地分支的独立工作树，不能是主树、成员副本或另一仓库。 |
-| 目录已占用、被重定向，或聊天位于 Git 仓库内且未忽略 `.worktrees/` | 不覆盖目录、不自动修改忽略规则。核对已有树后用 `worktree_path` 显式指定。 |
-| 成员仍在运行或等待 | 看 `MEMBER_NOT_IDLE` 的 `details.workers`。确认交接完成后逐个结束，不强停进行中的任务。有过 `share` 或 `branch` 的团队保留原仓库归属，不允许重新指向其他仓库。 |
-| 绑定后切换了分支或移走了工作树 | `add` 和 `merge` 会拒绝继续。先保护当前改动、恢复原路径和分支，再重复同一条 `bind` 核验。重复调用不会新建第二棵树。 |
-| 建树后绑定中断 | 重试原 `bind`，系统核对仓库、目录、分支和初始提交，保留现有文件。清理成员时仍从原仓库核对 Git 锁，查不到登记就保留工作树。 |
+| 从审查转开发 | 运行中先交接并按名字 `kill` 已完成的 `inherit` 成员。接续本聊天最近一次正常结束、未受保护的只读审查时，给 `bind` 加上 `resume_swarm_id`，值取自 `status.swarm_id`。 |
+| 路径不匹配 | 用 `workspace_path` 自动识别，或核对主仓和工作树的 Git 登记。主树不能充当独立工作树；不接管成员副本、Git 内部目录或磁盘根目录。主树中新建的子目录须已提交，也可直接选已有独立树里的目录。 |
+| 团队已有绑定或独立成员历史 | 每个团队固定一个目标。先完成原团队，再在同一聊天新建团队。不要把仍有成果的团队指向另一个仓库。 |
+| 建树后绑定中断 | 重复原调用，核对已记录的目标、分支和初始提交。不会覆盖目录或改写草稿。 |
+| 绑定后切换分支、移走或替换目录 | 先保护改动、恢复原位置和分支，再重复同一绑定核验。新派工、共享成员唤醒和合并都会检查目标。 |
+
+Windows 跨盘实测：在独立工作树构建后，把 `CODEX_SWARM_TEST_ROOT` 设为与系统临时目录不同盘的测试目录，运行 `node scripts/check-worker-settings.mjs (Get-Command codex.exe).Source --mxc --bind`。测试用本机回环响应核对实际成员的目录、写入租约、唤醒、恢复和收尾。
 
 ## Windows 成员默认使用 MXC
 

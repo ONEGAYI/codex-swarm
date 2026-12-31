@@ -24,12 +24,12 @@ import {
   canonicalizePath,
   findOverlappingOwnedPaths,
   isFileMatchedByOwnedPaths,
-  isPathWithinRoots,
   normalizeRepoRelativePath
 } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
 import { assertRemovable, RemovalBlocked } from "./removal-check.js";
 import { parseWorktrees } from "./git-worktrees.js";
+import { WorkspaceBinder } from "./workspace-binding.js";
 import { ownedDir } from "./storage-workspace.js";
 
 const MAX_CMD_OUTPUT_TAIL_CHARS = 4_096;
@@ -169,101 +169,9 @@ export class WorkspaceManager implements IWorkspaceManager {
     }
   }
 
-  private async inspectCheckout(root: string) {
-    const { stdout } = await this.runGit([
-      "-C", root, "rev-parse", "--show-toplevel", "--path-format=absolute",
-      "--git-common-dir", "--absolute-git-dir", "HEAD", "--symbolic-full-name", "HEAD"
-    ]);
-    const [top, common, gitDir, head, ref] = stdout.trimEnd().split(/\r?\n/);
-    if (!top || path.relative(root, top) || !common || !gitDir || !head || !ref) {
-      throw new SwarmError("PERMISSION_DENIED", "Expected the exact Git worktree root with a commit: " + root);
-    }
-    return { common: canonicalizePath(common), gitDir: canonicalizePath(gitDir), head, ref };
-  }
-
-  private async createIntegrationTree(swarm: SwarmRecord, repo: string) {
-    const source = await this.inspectCheckout(repo);
-    if (path.relative(source.common, path.join(repo, ".git"))) {
-      throw new SwarmError("PERMISSION_DENIED", "repo_path must be the primary Git checkout.");
-    }
-    const parent = path.join(swarm.cwd, ".worktrees");
-    const leaf = "swarm-" + swarm.swarmId.slice(0, 12);
-    const target = path.join(parent, leaf);
-    const branch = "swarm-integration/" + swarm.swarmId;
-    // Integration belongs to the user, never to the worker cleanup namespace.
-    if (swarm.repoRoot && !(await this.isGitIgnored(swarm.cwd, ".worktrees/" + leaf))) {
-      throw new SwarmError("PERMISSION_DENIED", "The chat checkout must ignore .worktrees/ or specify an existing worktree_path.");
-    }
-    const st = fs.lstatSync(parent, { throwIfNoEntry: false });
-    if (!st) fs.mkdirSync(parent);
-    else if (!st.isDirectory() || st.isSymbolicLink()) {
-      throw new SwarmError("PERMISSION_DENIED", "Expected a local .worktrees directory, not a link.");
-    }
-    const pending = swarm.pendingBinding;
-    const occupied = pathEntryExistsNoFollow(target);
-    if (path.relative(parent, canonicalizePath(parent)) || (occupied && !pending)) {
-      throw new SwarmError("PERMISSION_DENIED", "Integration path is occupied or redirected: " + target);
-    }
-    // Reserve the exact checkout before the non-transactional Git operation. A retry
-    // must verify this intent, never adopt an arbitrary directory or reset its files.
-    const head = pending?.base_commit ?? source.head;
-    if (!pending) this.store.reserveBinding(swarm.swarmId, {
-      repo_path: repo, workspace_path: target, git_branch: branch, base_commit: head
-    });
-    if (!occupied) await this.runGit(["-C", repo, "worktree", "add", "-b", branch, target, head]);
-    return { target, branch, head };
-  }
-
-  private async inspectIntegrationTree(cwd: string, repo: string, target: string) {
-    if (!isPathWithinRoots(target, [cwd]) || path.relative(target, canonicalizePath(target)) ||
-        isPathWithinRoots(target, [this.paths.worktreesDir, this.paths.clonesDir])) {
-      throw new SwarmError("PERMISSION_DENIED", "Expected a project worktree inside the original chat workspace.");
-    }
-    const tree = await this.inspectCheckout(target);
-    if (path.relative(path.join(repo, ".git"), tree.common) || !path.relative(tree.common, tree.gitDir) ||
-        !tree.ref.startsWith("refs/heads/") || tree.ref.startsWith("refs/heads/swarm/")) {
-      throw new SwarmError("PERMISSION_DENIED", "Expected a linked project worktree on its own local branch: " + target);
-    }
-    // A copied .git file is not a registered worktree, even if rev-parse succeeds there.
-    const { stdout } = await this.runGit(["-C", repo, "worktree", "list", "--porcelain", "-z"]);
-    const owners = parseWorktrees(stdout).filter(entry => entry.ref === tree.ref);
-    if (owners.length !== 1 || path.relative(target, owners[0].root) || owners[0].head !== tree.head) {
-      throw new SwarmError("PERMISSION_DENIED", "Integration requires a registered worktree with an exclusive branch.",
-        { target, branch: tree.ref, checkouts: owners.map(entry => entry.root) });
-    }
-    return { branch: tree.ref.slice("refs/heads/".length), head: tree.head };
-  }
-
-  public async resolveBinding(swarm: SwarmRecord, repoPath: string, worktreePath?: string): Promise<WorkspaceBinding> {
-    const repo = canonicalizePath(path.resolve(swarm.cwd, repoPath));
-    if (!isPathWithinRoots(repo, [swarm.cwd]) || !isExistingDirectory(repo)) {
-      throw new SwarmError("PERMISSION_DENIED", "repo_path must be a project inside the original chat workspace.");
-    }
-    const requested = worktreePath === undefined ? undefined : canonicalizePath(path.resolve(swarm.cwd, worktreePath));
-    if (swarm.pendingBinding && (requested || path.relative(swarm.pendingBinding.repo_path, repo))) {
-      throw new SwarmError("PERMISSION_DENIED", "Retry the original automatic bind.", { ...swarm.pendingBinding });
-    }
-    const previous = swarm.binding;
-    if (previous && (path.relative(previous.repo_path, repo) ||
-        (requested && path.relative(previous.workspace_path, requested)))) {
-      throw new SwarmError("PERMISSION_DENIED", "This team is already bound.", { ...previous });
-    }
-    const existing = previous?.workspace_path ?? requested;
-    try {
-      const expected = existing
-        ? { target: existing, branch: previous?.git_branch, head: undefined }
-        : await this.createIntegrationTree(swarm, repo);
-      const tree = await this.inspectIntegrationTree(swarm.cwd, repo, expected.target);
-      if ((expected.branch && tree.branch !== expected.branch) || (expected.head && tree.head !== expected.head)) {
-        throw new SwarmError("PERMISSION_DENIED", "Integration checkout changed. Restore the expected branch before continuing.",
-          { expected, actual: tree });
-      }
-      return previous ?? { repo_path: repo, workspace_path: expected.target, git_branch: tree.branch, base_commit: tree.head };
-    } catch (error) {
-      if (error instanceof SwarmError) throw error;
-      throw new SwarmError("PERMISSION_DENIED", "Could not bind the Git workspace: " + (error as Error).message,
-        { repo_path: repo, workspace_path: existing });
-    }
+  public resolveBinding(swarm: SwarmRecord, repoPath?: string, worktreePath?: string, workspacePath?: string): Promise<WorkspaceBinding> {
+    return new WorkspaceBinder(this.paths, this.store, args => this.runGit(args), (root, rel) => this.isGitIgnored(root, rel))
+      .resolve(swarm, { repoPath, worktreePath, workspacePath });
   }
 
   public async prepareWorkspace(params: {
@@ -306,7 +214,7 @@ export class WorkspaceManager implements IWorkspaceManager {
       throw new SwarmError(
         "PERMISSION_DENIED",
         `Workspace mode "${params.mode}" requires a Git repository at "${params.baseCwd}". ` +
-          'For a child project, the coordinator can use action="bind" with repo_path before adding workers.',
+          'Before adding workers the coordinator can use action="bind" with repo_path or workspace_path for a Git checkout anywhere.',
         { baseCwd: params.baseCwd, mode: params.mode }
       );
     }
@@ -374,10 +282,11 @@ export class WorkspaceManager implements IWorkspaceManager {
       "-C",
       workspacePath,
       "diff",
+      "--relative",
       "--name-only",
       "HEAD"
     ]).catch(() =>
-      this.runGit(["-C", workspacePath, "diff", "--name-only"]).catch(() => ({
+      this.runGit(["-C", workspacePath, "diff", "--relative", "--name-only"]).catch(() => ({
         stdout: ""
       }))
     );
