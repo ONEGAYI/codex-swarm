@@ -87,6 +87,11 @@ export class WorkspaceOps {
     private readonly postSystemMessage: (swarmId: string, text: string) => Promise<void>
   ) {}
 
+  public resetBaseline(swarmId: string): void {
+    this.swarmBaselineDirtyFiles.delete(swarmId);
+    this.reportedSharedPaths.delete(swarmId);
+  }
+
   public async refreshBaseline(swarm: SwarmRecord): Promise<void> {
     if (!this.workspaces.listDirtyFiles) {
       return;
@@ -232,8 +237,7 @@ export class WorkspaceOps {
     for (const key of Array.from(this.latestTurnDiffs.keys())) {
       if (key.startsWith(prefix)) this.latestTurnDiffs.delete(key);
     }
-    this.swarmBaselineDirtyFiles.delete(swarmId);
-    this.reportedSharedPaths.delete(swarmId);
+    this.resetBaseline(swarmId);
     for (const key of Array.from(this.alertedOwnedPathViolations)) {
       if (key.startsWith(prefix)) this.alertedOwnedPathViolations.delete(key);
     }

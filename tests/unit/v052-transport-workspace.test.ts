@@ -169,7 +169,7 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
   let coordCaller: Extract<CallerContext, { role: "coordinator" }>;
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-v052-tw-"));
+    tmpDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "swarm-v052-tw-")));
     repoDir = path.join(tmpDir, "repo");
     fs.mkdirSync(path.join(repoDir, "src", "sub"), { recursive: true });
     fs.writeFileSync(path.join(repoDir, "README.md"), "# demo\n", "utf8");

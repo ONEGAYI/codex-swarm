@@ -21,7 +21,7 @@ afterEach(() => {
   for (const f of cleanups.splice(0).reverse()) f();
 });
 async function setup(mode: "branch" | "share" | "inherit" = "branch") {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-storage-"));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "swarm-storage-")));
   const repo = path.join(home, "project");
   const store = new SwarmStore(path.join(home, "state-v3.sqlite"));
   cleanups.push(() => {
@@ -641,6 +641,157 @@ it("overlaps cache preflights for independent roots but keeps cache order", asyn
     await plan;
   }
   expect((await plan).caches.map(c => c.instance)).toEqual(["dev#1", "sibling#1"]);
+});
+
+async function parallelFixture(withCopies = false) {
+  const { home, store, file, repo } = await setup("inherit");
+  const targets = Array.from({ length: 6 }, (_, i) => ({ library: "current" as const, id: "team" + i }));
+  for (const { id } of targets) {
+    store.createSwarm({ swarmId: id, cwd: repo, repoRoot: null, coordinatorModel: "mock", coordinatorThreadId: id });
+    store.setWorkerTemplateThread(id, id + "-template");
+    fs.copyFileSync(file("template"), file(id + "-template"));
+    for (const name of ["one", "two"]) {
+      const threadId = id + "-" + name;
+      fs.writeFileSync(file(threadId), threadId);
+      const dir = path.join(home, "clones", id, name + "-1");
+      if (withCopies) fs.mkdirSync(dir, { recursive: true });
+      store.addMember({
+        swarmId: id, logicalName: name, threadId, parentInstanceId: "coordinator#1", runState: "stopped",
+        workspaceMode: withCopies ? "branch" : "inherit", workspacePath: withCopies ? dir : repo,
+        gitBranch: withCopies ? "swarm/" + id + "/" + name + "-1" : null, model: "mock", sandboxMode: "read-only"
+      });
+    }
+    store.updateMemberRuntime(id, "coordinator#1", { runState: "stopped" });
+    store.setSwarmStatus(id, "COMPLETED");
+  }
+  const calls: { lane: number; id: string }[] = [];
+  const closed: number[] = [];
+  let created = 0;
+  const behavior = {
+    setupFailure: false,
+    beforeDelete: async (_id: string) => {}
+  };
+  const makeHost = (lane: number) => ({
+    async start() { if (behavior.setupFailure) throw Error("unavailable"); },
+    isConnected: () => true,
+    async close() { closed.push(lane); },
+    async request(method: string, { threadId: id }: { threadId: string }) {
+      if (method === "thread/read") {
+        if (lane !== 0) throw Error("must verify with primary");
+        return { thread: {
+          id, path: file(id), status: { type: id.endsWith("one") ? "idle" : "notLoaded" },
+          attachedToThreadId: id.endsWith("template") ? null : id.split("-")[0] + "-template"
+        } };
+      }
+      if (method !== "thread/delete") throw Error(method);
+      calls.push({ lane, id });
+      await behavior.beforeDelete(id);
+      fs.unlinkSync(file(id));
+      return {};
+    }
+  }) as unknown as IAppServerClient;
+  const libs = new StorageLibraries(store, makeHost(0), home, home, new Set(), () => makeHost(++created));
+  const batch = libs.batch;
+  const run = async (count: number, scope: "all" | "history" = "all") => {
+    const manifest = await batch.preview("test", targets.slice(0, count), scope);
+    expect(manifest.skipped).toEqual([]);
+    const token = batch.pending("test")!.batchToken;
+    batch.start("test", token, withCopies);
+    return manifest;
+  };
+  return { batch, libs, store, calls, closed, behavior, run, targets };
+}
+
+it("overlaps independent teams in bounded groups and accounts for each partial failure separately", async () => {
+  const { batch, libs, store, calls, closed, behavior, run, targets } = await parallelFixture();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  behavior.beforeDelete = async id => {
+    if (id.endsWith("two")) await gate;
+    if (id === "team1-one") throw Error("blocked");
+  };
+  try {
+    const { plans } = await run(6);
+    await vi.waitFor(() => expect(calls).toHaveLength(3), { timeout: 1000 });
+    expect(new Set(calls.map(c => c.lane)).size).toBe(3);
+    expect(batch.progress("test")?.active.map(t => t.teamIndex)).toEqual([1, 2, 3]);
+    expect(batch.progress("test")).toMatchObject({ completed: 0, remaining: 24, stage: "deleting" });
+    store.protectStorage("team4", -1);
+    release();
+    await libs.stop();
+    const result = batch.progress("test")!;
+    expect(result).toMatchObject({
+      stage: "finished", remaining: 0, remainingBytes: 0, completed: 17, failed: 1, skipped: 6, active: []
+    });
+    expect(result.results?.map(r => r.id)).toEqual(targets.map(t => t.id));
+    expect(result.results?.map(r => r.status)).toEqual(["ok", "failed", "ok", "ok", "skipped", "ok"]);
+    expect(result.results?.[1]?.removedBytes).toBe(plans[1]!.threads[0]!.bytes);
+    expect(result.removedBytes).toBe(result.results!.reduce((n, r) => n + (r.removedBytes ?? 0), 0));
+    expect(calls.filter(c => c.id.endsWith("one")).every(c => c.lane === 0)).toBe(true);
+    expect(calls.filter(c => c.id.startsWith("team1")).map(c => c.id)).toEqual(["team1-two", "team1-one"]);
+    expect(store.listWorkerThreadIdsForCleanup("team1")).toEqual(["team1-one"]);
+    expect(store.getSwarm("team4")).toBeTruthy();
+    expect(closed.sort()).toEqual([1, 2]);
+  } finally {
+    release();
+    await libs.stop();
+    libs.close();
+  }
+});
+
+it("keeps small deletions on the primary and never retries a submitted delete if a lane fails", async () => {
+  const { batch, libs, calls, closed, behavior, run } = await parallelFixture();
+  try {
+    await run(1, "history");
+    await vi.waitFor(() => expect(batch.progress("test")?.stage).toBe("finished"));
+    expect(closed).toEqual([]);
+    calls.length = 0;
+    behavior.setupFailure = true;
+    behavior.beforeDelete = async id => { if (id === "team1-two") throw Error("ambiguous reply"); };
+    await run(6);
+    await libs.stop();
+    expect(closed.sort()).toEqual([1, 2]);
+    expect(calls.every(c => c.lane === 0)).toBe(true);
+    expect(calls.filter(c => c.id === "team1-two")).toHaveLength(1);
+    expect(batch.progress("test")).toMatchObject({ failed: 1, skipped: 3, remaining: 0 });
+  } finally {
+    await libs.stop();
+    libs.close();
+  }
+});
+
+it("releases workspace ownership before deleting history even without progress reporting", async () => {
+  const { service, swarmId, dir, deleted } = await setup("share");
+  const plan = await service.plan(swarmId, "all");
+  const released: string[][] = [];
+  await service.execute(plan, true, undefined, undefined, {
+    onWorkspacesDone: () => {
+      expect(fs.existsSync(dir)).toBe(false);
+      released.push([...deleted]);
+    }
+  });
+  expect(released).toEqual([[]]);
+  expect(deleted).toEqual(["worker", "template"]);
+});
+
+it("processes the next team's workspace while waiting for an earlier team's history", async () => {
+  const { batch, libs, store, calls, behavior, run } = await parallelFixture(true);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  behavior.beforeDelete = async id => { if (id === "team0-two") await gate; };
+  try {
+    await run(6);
+    await vi.waitFor(() => expect(calls.some(c => c.id === "team1-two")).toBe(true), { timeout: 3000 });
+    expect(store.getSwarm("team0")).toBeTruthy();
+    expect(batch.progress("test")?.completed).toBeGreaterThanOrEqual(4);
+    release();
+    await libs.stop();
+    expect(batch.progress("test")).toMatchObject({ completed: 36, remaining: 0, skipped: 0, failed: 0 });
+  } finally {
+    release();
+    await libs.stop();
+    libs.close();
+  }
 });
 
 it("tracks real cleanup progress across a blocked host call, partial failure and reconnect", async () => {

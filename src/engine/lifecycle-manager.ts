@@ -303,6 +303,7 @@ export class LifecycleManager implements ILifecycleManager {
     let result: SwarmToolOutput;
     switch (input.action) {
       case "status": result = await this.roster.handleStatus(caller); break;
+      case "bind": result = await this.roster.handleBind(caller, input); break;
       case "models": result = await this.roster.handleModels(caller, input.all ?? false, input.model_provider); break;
       case "title": result = await this.roster.handleTitle(caller, input); break;
       case "channel": result = await this.roster.handleChannel(caller, input); break;

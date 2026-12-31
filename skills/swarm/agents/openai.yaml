@@ -1,7 +1,7 @@
 interface:
   display_name: "Swarm"
-  short_description: "Coordinate parallel Codex workers via a shared message board, path-leased inherit workspaces, or isolated Git worktrees"
+  short_description: "Coordinate workers, bind a child repository in this chat, and integrate work in an isolated Git worktree"
   brand_color: "#0F766E"
-  default_prompt: "Use $swarm to split this task across cohesive parallel workers using inherit + owned_paths by default (or share worktrees for overlapping edits) and an adversarial verifier."
+  default_prompt: "Use $swarm in this chat. Verify the project and bind an integration worktree when needed before writing, then assign cohesive work with inherit + owned_paths or isolated worktrees and verify the integrated result."
 policy:
   allow_implicit_invocation: false

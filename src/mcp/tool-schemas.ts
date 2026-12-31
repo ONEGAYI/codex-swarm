@@ -19,6 +19,7 @@ export interface McpToolDefinition {
 
 const swarmActionEnum = z.enum([
   "status",
+  "bind",
   "models",
   "add",
   "model",
@@ -99,6 +100,9 @@ const swarmAddMemberSchema = z
 const swarmSchema = z
   .object({
     action: swarmActionEnum.describe("Operation to perform on the swarm."),
+    repo_path: z.string().trim().min(1).optional().describe("For bind only: exact Git project root inside the original chat workspace, absolute or relative to that workspace. Creates an isolated integration worktree from HEAD."),
+    worktree_path: z.string().trim().min(1).optional().describe("For bind only: reuse this existing linked worktree of repo_path instead of creating one. Resolve inside the original chat workspace; never the primary checkout."),
+    resume_swarm_id: z.string().trim().min(1).optional().describe("For bind only: explicitly continue this chat's latest COMPLETED read-only review. Pass the exact swarm_id from status instead of starting a new team."),
     name: z.string().min(1).optional().describe("Target member logical name (or base prefix when n > 1 or tasks is set). Mutually exclusive with members/names."),
     names: z.array(z.string().min(1)).min(1).max(16).optional().describe("Batch list of target member names for action='merge' or action='kill' (1..16). Mutually exclusive with name."),
     members: z.array(swarmAddMemberSchema).min(1).max(16).optional().describe("Batch heterogeneous member specifications to spawn in one action='add' call (1..16). Mutually exclusive with name, n, and tasks."),
@@ -132,6 +136,13 @@ const swarmSchema = z
 
 export const swarmToolInputSchema = swarmSchema
   .superRefine((val, ctx) => {
+    if (val.action === "bind") {
+      if (!val.repo_path || Object.keys(val).some(k => !["action", "repo_path", "worktree_path", "resume_swarm_id"].includes(k))) {
+        ctx.addIssue({ code: "custom", message: "bind requires repo_path and accepts no worker or merge options." });
+      }
+    } else if (val.repo_path !== undefined || val.worktree_path !== undefined || val.resume_swarm_id !== undefined) {
+      ctx.addIssue({ code: "custom", message: "repo_path, worktree_path and resume_swarm_id are only valid for bind." });
+    }
     if (val.speed !== undefined && val.action !== "add" && val.action !== "model") {
       ctx.addIssue({code:"custom", path:["speed"], message:"Speed is only valid for add and model."});
     }
@@ -267,7 +278,7 @@ const WORKER_SWARM_TOOL_DESCRIPTION =
   "Manage helper workers, channels, and models in the Codex swarm. Actions: status, models, add (spawn helpers when genuinely split into independent subtasks), model (self or helpers), kill (your helpers only; clean up before posting [done]), channel, merge (direct helpers only). 'title' is coordinator-only.";
 
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
-  defineTool("swarm", "Manage the Codex swarm roster, channels, models, and isolated Git workspaces. Actions: status, models, add, model, kill, title, channel, merge.", swarmSchema),
+  defineTool("swarm", "Manage the Codex swarm roster, channels, models, and isolated Git workspaces. Actions: status, models, title, bind (coordinator only; before add, or resume a completed review with resume_swarm_id), add, model, kill, channel, merge.", swarmSchema),
   defineTool("post_message", "Post a sequenced message to the shared swarm board. Use @<name>, @<groupPrefix>, @#<channel>, or @all to wake recipients.", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
   defineTool("swarm_wait", "Coordinator async wait for new board messages after the highest seq you have read (supports wait_until='all_idle' convergence with progress heartbeats). When calling via an outer code_mode/exec wrapper, pass a long yield_time_ms (e.g. 60000) to the outer wrapper—NEVER pass yield_time_ms inside swarm_wait arguments (strict schema rejects unknown keys)—and never micro-poll with 1000ms. Workers park automatically when their turn ends and do not need swarm_wait.", swarmWaitInputSchema)
@@ -277,7 +288,9 @@ export const WORKER_MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = MCP_TOO
   .filter((tool) => tool.name !== "swarm_wait")
   .map((tool) =>
     tool.name === "swarm"
-      ? { ...tool, description: WORKER_SWARM_TOOL_DESCRIPTION }
+      ? defineTool("swarm", WORKER_SWARM_TOOL_DESCRIPTION, swarmSchema.omit({ repo_path: true, worktree_path: true, resume_swarm_id: true }).extend({
+          action: swarmActionEnum.exclude(["bind"]).describe("Operation to perform on the swarm.")
+        }))
       : tool
   );
 

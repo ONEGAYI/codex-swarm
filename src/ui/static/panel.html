@@ -448,6 +448,24 @@
       margin: 8px 0 4px;
       font-size: 15px;
     }
+    .parallel h3, .parallel small {
+      display: block;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .parallel .row + .row, .parallel small + .row {
+      margin-top: 10px;
+    }
+    .parallel h3 {
+      font-size: 14px;
+      margin: 0;
+    }
+    .parallel b {
+      flex: none;
+      margin-left: auto;
+    }
     .result .summary {
       font-weight: 600;
     }

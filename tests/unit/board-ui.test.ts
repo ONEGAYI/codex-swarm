@@ -20,6 +20,16 @@ const { getLocale, setLocale, t } = await loadView("i18n");
 const { transmissionPath } = await loadView("transmission");
 
 describe("Web board views", () => {
+  it("shows cleanup receipts in preview order, keeping run-time skips with their original team", async () => {
+    const { cleanupReceiptRows } = await loadView("storage");
+    const excluded = { id: "excluded", status: "skipped" };
+    const late = { id: "late", status: "skipped" };
+    const complete = { id: "done", status: "ok" };
+    const results = [excluded, late, complete];
+    expect(cleanupReceiptRows(results, 1)).toEqual([late, complete, excluded]);
+    expect(cleanupReceiptRows(results)).toEqual([excluded, late, complete]);
+  });
+
   it("replays the exact instances before and after each roster change, independently of completion reports", () => {
     const lead = { instance_id: "coordinator#1", role: "coordinator" };
     const first = { name: "parser", instance_id: "parser#1", generation: 1, state: "killed", joined_after_seq: 1, left_after_seq: 7 };

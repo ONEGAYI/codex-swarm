@@ -106,7 +106,9 @@ export async function startSwarmMcpServer(
   const env = options.env ?? process.env;
   const plugin = process.argv.includes("--plugin");
   if (plugin && (!env.CODEX_SWARM_HOME || !env.CODEX_HOME)) throw new Error("Plugin requires explicit Codex and Swarm storage paths");
-  const swarmHome = canonicalizePath(options.swarmHome ?? resolveSwarmHome(env));
+  const requestedHome = options.swarmHome ?? resolveSwarmHome(env);
+  fs.mkdirSync(requestedHome, { recursive: true });
+  const swarmHome = canonicalizePath(requestedHome);
   const paths = getSwarmPaths(swarmHome);
   const cwd = canonicalizePath(options.cwd ?? process.cwd());
   const repoRoot = canonicalizePath(options.repoRoot ?? DEFAULT_REPO_ROOT);
@@ -117,7 +119,7 @@ export async function startSwarmMcpServer(
   const capabilities = { tools: { listChanged: false }, resources: {} };
   const enableWebUi = options.enableWebUi ?? true;
 
-  for (const dir of [paths.homeDir, paths.swarmsDir, paths.worktreesDir, paths.clonesDir, paths.logsDir]) {
+  for (const dir of [paths.swarmsDir, paths.worktreesDir, paths.clonesDir, paths.logsDir]) {
     fs.mkdirSync(dir, { recursive: true });
   }
 
@@ -141,7 +143,14 @@ export async function startSwarmMcpServer(
   let webStartPromise: Promise<string> | null = null;
   const sockets = new Set<Socket>();
   const activeSessionSwarms = new Set<string>();
-  const storage = new StorageLibraries(store, appServer, swarmHome, env.CODEX_HOME || path.join(os.homedir(), ".codex"),activeSessionSwarms);
+  // Never redirect a remote or injected host's deletions to the local profile.
+  const localCleanupHost = options.appServerClient || options.serverUrl || env.CODEX_APP_SERVER_URL
+    ? undefined
+    : () => new AppServerClient({ codexBin: options.codexBin, env, cwd: repoRoot, autoReconnect: false });
+  const storage = new StorageLibraries(
+    store, appServer, swarmHome, env.CODEX_HOME || path.join(os.homedir(), ".codex"),
+    activeSessionSwarms, localCleanupHost
+  );
 
   const router = new MentionRouter(store);
   const workspaces = new WorkspaceManager({ store, swarmHome });

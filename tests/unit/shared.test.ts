@@ -16,6 +16,7 @@ import {
 import { ALL_SWARM_ERROR_CODES, SwarmError, isSwarmError } from "../../src/shared/errors.js";
 import {
   canonicalizePath,
+  deriveOwnedWritableRoots,
   findOverlappingOwnedPaths,
   isFileMatchedByOwnedPaths,
   isPathWithinRoots,
@@ -86,6 +87,17 @@ describe("shared/errors", () => {
 });
 
 describe("shared/paths", () => {
+  it("plans not-yet-created lease directories under the physical root even when TEMP has an alias", () => {
+    const raw = fs.mkdtempSync(path.join(os.tmpdir(), "lease-root-"));
+    try {
+      const root = fs.realpathSync.native(raw);
+      expect(deriveOwnedWritableRoots(raw, ["notes/[draft]/chapter.md"])).toEqual([path.join(root, "notes", "[draft]")]);
+      expect(fs.existsSync(path.join(raw, "notes"))).toBe(false);
+    } finally {
+      fs.rmdirSync(raw);
+    }
+  });
+
   it("canonicalizes Windows/POSIX paths and enforces allowed root boundaries", () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-swarm-paths-"));
     try {

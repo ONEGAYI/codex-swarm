@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.9.3`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.10.0`).
 
 ---
 
@@ -28,6 +28,7 @@ src/
 │   ├── auth-tokens.ts              # Per-session UI bearer tokens & HMAC capability helpers
 │   ├── board-engine.ts             # Message posting, byte-budgeted read_board, & swarm_wait coordination
 │   ├── deterministic-monitor.ts    # Zero-token stall, unanswered mention, compaction, & cycle detector
+│   ├── git-worktrees.ts           # NUL-delimited Git registrations, branch ownership & lock state
 │   ├── lifecycle-manager.ts        # High-level orchestrator facade wiring store, transport, monitor, & workspaces
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
 │   ├── model-settings.ts           # Provider catalogs, parent defaults, speed selection and host readback
@@ -48,7 +49,7 @@ src/
 │   ├── wakeup-scheduler.ts         # Micro-batched debounced mention wakeups & coordinator wait notifications
 │   ├── windows-directory-access.ts # Windows-only read-only check for READ_CONTROL and WRITE_DAC
 │   ├── worker-transport.ts         # Codex thread/fork/resume config, sandbox policy, & Adversarial Verifier prompt
-│   ├── workspace-manager.ts        # inherit leases, share worktrees + dependency junctions, branch clones, batch merge
+│   ├── workspace-manager.ts        # integration checkout binding, inherit leases, share worktrees + dependency junctions, branch clones, batch merge
 │   └── workspace-ops.ts            # Per-turn fileChange & diff auditing against owned_paths leases
 ├── mcp/
 │   ├── manage.ts                   # Coordinator storage queries and management
@@ -92,7 +93,7 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 
 `SwarmStore` (`src/store/swarm-store.ts`) manages `state-v3.sqlite` with `PRAGMA journal_mode = WAL`, `PRAGMA busy_timeout = 5000`, and `PRAGMA foreign_keys = ON`. Core tables:
 
-- `swarms`: Swarm metadata, `cwd`, `repo_root`, `status` (`ACTIVE` | `COMPLETED` | `ARCHIVED`), `head_seq`, `plan_json`, `board_url`, `ui_token`, `worker_template_thread_id`.
+- `swarms`: Swarm metadata, `cwd`, `repo_root`, `binding_json`, `status` (`ACTIVE` | `COMPLETED` | `ARCHIVED`), `head_seq`, `plan_json`, `board_url`, `ui_token`, `worker_template_thread_id`.
 - `members`: `instance_id` (`<logicalName>#<generation>`), `role`, `phase`, `run_state`, `model`, `effort`, `service_tier`, `speed_multiplier` (advertised, nullable), `workspace_mode`, `workspace_path`, `git_branch`, `owned_paths_json`, `channels_json`, `last_read_seq`, `last_delivered_seq`, `compaction_count`, `joined_after_seq`, `left_after_seq`.
 - `channels` & `channel_events`: `main` (immutable) plus topic channels and membership events.
 - `messages` & `message_recipients`: Sequenced `#seq` posts with `kind`, `delivery_mode`, `artifacts_json`, `full_brief_text`, and normalized recipient rows (`message_recipients(swarm_id, target_instance_id, msg_seq)`) for O(matching messages) unread queries.
@@ -105,7 +106,9 @@ MCP startup and hourly sweeps share the panel's archive assessment. Historical m
 
 Codex can retain a logical `.jsonl` path after compression. History inventory and cleanup resolve the exact thread file in `sessions` or `archived_sessions`, recording its on-disk path and size. Compressed templates are decoded in memory for the same marker and user-message checks. Only the host deletes threads. Both the plain and compressed files must be absent before Swarm drops a registration.
 
-The visible storage view checks `swarm_storage` with `pendingOnly: true` every two seconds. A matching `batchToken` avoids retransmitting the manifest. A new token invalidates an open confirmation without replacing its contents. When cancelling, the panel supplies the displayed token so a newer batch survives. Directory reads and independent workspace preflights run in bounded groups. Ownership queries read distinct registered paths from both stores at each check. Final validations and writes remain sequential.
+The visible storage view checks `swarm_storage` with `pendingOnly: true` every two seconds. A matching `batchToken` avoids retransmitting the manifest. A new token invalidates an open confirmation without replacing its contents. When cancelling, the panel supplies the displayed token so a newer batch survives. Directory reads and independent workspace preflights run in bounded groups. Ownership queries read distinct registered paths from both stores at each check.
+
+After confirmation, a multi-team batch with at least 12 history entries can use up to two additional local stdio app servers for the lifetime of the job. The primary host rechecks every thread and handles loaded ones itself. Only unloaded threads may be deleted on a helper. Remote and injected clients stay on their original connection. There is no retry of an issued delete. Groups of up to three teams keep separate counters and preserve receipt order. Workspace removals do not overlap within the batch; thread removal within a team is sequential, children before parents and the board last.
 
 Both libraries share up to 14 short-lived Node worker threads for large inventories, reserving two logical CPUs for the host. Concurrent requests can share in-flight measurements. On Windows and macOS, passive panel updates can reuse directory totals for up to one minute while a recursive watcher is active. Notifications, watcher errors, cleanup and timeout invalidate those results. Manual refresh and agent queries request a full scan. Previews and final verification do not consume display measurements.
 
@@ -121,13 +124,19 @@ With `track: true`, the panel submits the batch once via `swarm_cleanup` and rea
 
 ## 5. Workspace Modes & Enforcement
 
+The coordinator's `bind` action keeps `swarms.cwd` as the original chat directory. Before automatic creation it records the project, target, branch and commit in `pending_binding_json`. A retry verifies that exact Git registration instead of replacing files. One SQLite transaction publishes `repo_root` (the integration directory), `binding_json` and the coordinator's path and branch, then clears the intent. Old and unbound teams retain their original routing.
+
+An active team must retire its workers before binding. With an explicit `resume_swarm_id`, the same chat can continue its latest normally completed, unprotected read-only review. The store retires stopped reviewers without rewriting their paths and reactivates the coordinator in the binding transaction. A team with prior isolated workers cannot switch repositories.
+
+`add` and `merge` re-read the binding under the same lock and check Git registration and exclusive branch ownership. The branch may advance. Direct worker forks inherit the integration path; isolated checkouts start at its current `HEAD`. Coordinator merges, acceptance and rollback use this target. Worker cleanup only owns the managed worker directories and branch namespace, not the project’s integration worktree. For bound teams, registration and lock checks use the primary repository even when the integration directory has moved. If the registration cannot be verified, retain the worker checkout.
+
 On Windows, independent workers use `-XX:+PerfDisableSharedMem` at fork and resume unless the host or shell policy already configures JVM options. This avoids sandbox-owned HotSpot performance directories without modifying the global environment. A short-lived Windows PowerShell reader checks DELETE access via OPEN_EXISTING, never sets a deletion disposition, and skips reparse point traversal. Only workspace-only previews may omit blocked workspaces; full cleanup must retain the registry if any workspace is blocked. A rejected Git removal does not authorize recursive filesystem fallback.
 
 In a shared checkout, only completed per-thread file changes (including rename destinations) identify the author. Failed and declined patches are not writes. Diff and Git fallback paths outside known leases are reported once per team as unattributed changes, not worker blockers.
 
 | Mode | Creation | Isolation Mechanism | Integration / Teardown |
 | :--- | :--- | :--- | :--- |
-| `inherit` | Reuses repo `cwd` | Add-time `owned_paths` glob overlap check (`OWNED_PATHS_CONFLICT`), narrowed sandbox `writableRoots`, post-turn `fileChange` + `git diff` audit (`WorkspaceOps`) | Direct edits; coordinator or `verifier` validates integrated tree |
+| `inherit` | Reuses the parent's `workspace_path` | Add-time `owned_paths` glob overlap check (`OWNED_PATHS_CONFLICT`), narrowed sandbox `writableRoots`, post-turn `fileChange` + `git diff` audit (`WorkspaceOps`) | Direct edits; coordinator or `verifier` validates integrated tree |
 | `share` | `git worktree add` under `~/.codex-swarm/worktrees/<swarmId>/` | Separate working directory + branch (`swarm/<swarmId>/<name>-<gen>`); auto-links Git-ignored `node_modules`, `.venv`, `venv` | `swarm{action:"merge", names, strategy, acceptance_cmd}` with rollback to `preBatchHead`; dirty `kill` archives to `refs/swarm-archive/...` |
 | `branch` | `git clone --no-hardlinks` under `~/.codex-swarm/clones/<swarmId>/` | Independent Git repository & index state | Same gated batch `merge` & archive-protected `kill` |
 

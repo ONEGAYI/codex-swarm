@@ -14,6 +14,8 @@ import {
 import type {
   IWorkspaceManager,
   MergeStrategy,
+  SwarmRecord,
+  WorkspaceBinding,
   WorkspaceMode
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
@@ -21,10 +23,12 @@ import {
   canonicalizePath,
   findOverlappingOwnedPaths,
   isFileMatchedByOwnedPaths,
+  isPathWithinRoots,
   normalizeRepoRelativePath
 } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
 import { assertRemovable } from "./removal-check.js";
+import { parseWorktrees } from "./git-worktrees.js";
 
 const MAX_CMD_OUTPUT_TAIL_CHARS = 4_096;
 const CANDIDATE_DEPENDENCY_DIRS = ["node_modules", ".venv", "venv"] as const;
@@ -141,7 +145,7 @@ export class WorkspaceManager implements IWorkspaceManager {
 
   public constructor(options: WorkspaceManagerOptions) {
     this.store = options.store;
-    this.paths = getSwarmPaths(options.swarmHome ?? resolveSwarmHome());
+    this.paths = getSwarmPaths(canonicalizePath(options.swarmHome ?? resolveSwarmHome()));
     this.gitBin = options.gitBin ?? resolveDefaultGitBin();
     this.pwshBin = options.pwshBin ?? resolveDefaultPwshBin();
     this.acceptanceTimeoutMs = options.acceptanceTimeoutMs ?? ACCEPTANCE_CMD_TIMEOUT_MS;
@@ -160,6 +164,103 @@ export class WorkspaceManager implements IWorkspaceManager {
       return canonicalizePath(trimmed);
     } catch {
       return null;
+    }
+  }
+
+  private async inspectCheckout(root: string) {
+    const { stdout } = await this.runGit([
+      "-C", root, "rev-parse", "--show-toplevel", "--path-format=absolute",
+      "--git-common-dir", "--absolute-git-dir", "HEAD", "--symbolic-full-name", "HEAD"
+    ]);
+    const [top, common, gitDir, head, ref] = stdout.trimEnd().split(/\r?\n/);
+    if (!top || path.relative(root, top) || !common || !gitDir || !head || !ref) {
+      throw new SwarmError("PERMISSION_DENIED", "Expected the exact Git worktree root with a commit: " + root);
+    }
+    return { common: canonicalizePath(common), gitDir: canonicalizePath(gitDir), head, ref };
+  }
+
+  private async createIntegrationTree(swarm: SwarmRecord, repo: string) {
+    const source = await this.inspectCheckout(repo);
+    if (path.relative(source.common, path.join(repo, ".git"))) {
+      throw new SwarmError("PERMISSION_DENIED", "repo_path must be the primary Git checkout.");
+    }
+    const parent = path.join(swarm.cwd, ".worktrees");
+    const leaf = "swarm-" + swarm.swarmId.slice(0, 12);
+    const target = path.join(parent, leaf);
+    const branch = "swarm-integration/" + swarm.swarmId;
+    // Integration belongs to the user, never to the worker cleanup namespace.
+    if (swarm.repoRoot && !(await this.isGitIgnored(swarm.cwd, ".worktrees/" + leaf))) {
+      throw new SwarmError("PERMISSION_DENIED", "The chat checkout must ignore .worktrees/ or specify an existing worktree_path.");
+    }
+    const st = fs.lstatSync(parent, { throwIfNoEntry: false });
+    if (!st) fs.mkdirSync(parent);
+    else if (!st.isDirectory() || st.isSymbolicLink()) {
+      throw new SwarmError("PERMISSION_DENIED", "Expected a local .worktrees directory, not a link.");
+    }
+    const pending = swarm.pendingBinding;
+    const occupied = pathEntryExistsNoFollow(target);
+    if (path.relative(parent, canonicalizePath(parent)) || (occupied && !pending)) {
+      throw new SwarmError("PERMISSION_DENIED", "Integration path is occupied or redirected: " + target);
+    }
+    // Reserve the exact checkout before the non-transactional Git operation. A retry
+    // must verify this intent, never adopt an arbitrary directory or reset its files.
+    const head = pending?.base_commit ?? source.head;
+    if (!pending) this.store.reserveBinding(swarm.swarmId, {
+      repo_path: repo, workspace_path: target, git_branch: branch, base_commit: head
+    });
+    if (!occupied) await this.runGit(["-C", repo, "worktree", "add", "-b", branch, target, head]);
+    return { target, branch, head };
+  }
+
+  private async inspectIntegrationTree(cwd: string, repo: string, target: string) {
+    if (!isPathWithinRoots(target, [cwd]) || path.relative(target, canonicalizePath(target)) ||
+        isPathWithinRoots(target, [this.paths.worktreesDir, this.paths.clonesDir])) {
+      throw new SwarmError("PERMISSION_DENIED", "Expected a project worktree inside the original chat workspace.");
+    }
+    const tree = await this.inspectCheckout(target);
+    if (path.relative(path.join(repo, ".git"), tree.common) || !path.relative(tree.common, tree.gitDir) ||
+        !tree.ref.startsWith("refs/heads/") || tree.ref.startsWith("refs/heads/swarm/")) {
+      throw new SwarmError("PERMISSION_DENIED", "Expected a linked project worktree on its own local branch: " + target);
+    }
+    // A copied .git file is not a registered worktree, even if rev-parse succeeds there.
+    const { stdout } = await this.runGit(["-C", repo, "worktree", "list", "--porcelain", "-z"]);
+    const owners = parseWorktrees(stdout).filter(entry => entry.ref === tree.ref);
+    if (owners.length !== 1 || path.relative(target, owners[0].root) || owners[0].head !== tree.head) {
+      throw new SwarmError("PERMISSION_DENIED", "Integration requires a registered worktree with an exclusive branch.",
+        { target, branch: tree.ref, checkouts: owners.map(entry => entry.root) });
+    }
+    return { branch: tree.ref.slice("refs/heads/".length), head: tree.head };
+  }
+
+  public async resolveBinding(swarm: SwarmRecord, repoPath: string, worktreePath?: string): Promise<WorkspaceBinding> {
+    const repo = canonicalizePath(path.resolve(swarm.cwd, repoPath));
+    if (!isPathWithinRoots(repo, [swarm.cwd]) || !isExistingDirectory(repo)) {
+      throw new SwarmError("PERMISSION_DENIED", "repo_path must be a project inside the original chat workspace.");
+    }
+    const requested = worktreePath === undefined ? undefined : canonicalizePath(path.resolve(swarm.cwd, worktreePath));
+    if (swarm.pendingBinding && (requested || path.relative(swarm.pendingBinding.repo_path, repo))) {
+      throw new SwarmError("PERMISSION_DENIED", "Retry the original automatic bind.", { ...swarm.pendingBinding });
+    }
+    const previous = swarm.binding;
+    if (previous && (path.relative(previous.repo_path, repo) ||
+        (requested && path.relative(previous.workspace_path, requested)))) {
+      throw new SwarmError("PERMISSION_DENIED", "This team is already bound.", { ...previous });
+    }
+    const existing = previous?.workspace_path ?? requested;
+    try {
+      const expected = existing
+        ? { target: existing, branch: previous?.git_branch, head: undefined }
+        : await this.createIntegrationTree(swarm, repo);
+      const tree = await this.inspectIntegrationTree(swarm.cwd, repo, expected.target);
+      if ((expected.branch && tree.branch !== expected.branch) || (expected.head && tree.head !== expected.head)) {
+        throw new SwarmError("PERMISSION_DENIED", "Integration checkout changed. Restore the expected branch before continuing.",
+          { expected, actual: tree });
+      }
+      return previous ?? { repo_path: repo, workspace_path: expected.target, git_branch: tree.branch, base_commit: tree.head };
+    } catch (error) {
+      if (error instanceof SwarmError) throw error;
+      throw new SwarmError("PERMISSION_DENIED", "Could not bind the Git workspace: " + (error as Error).message,
+        { repo_path: repo, workspace_path: existing });
     }
   }
 
@@ -202,7 +303,8 @@ export class WorkspaceManager implements IWorkspaceManager {
     if (!repoRoot) {
       throw new SwarmError(
         "PERMISSION_DENIED",
-        `Workspace mode "${params.mode}" requires a Git repository at "${params.baseCwd}".`,
+        `Workspace mode "${params.mode}" requires a Git repository at "${params.baseCwd}". ` +
+          'For a child project, the coordinator can use action="bind" with repo_path before adding workers.',
         { baseCwd: params.baseCwd, mode: params.mode }
       );
     }
@@ -964,7 +1066,7 @@ export class WorkspaceManager implements IWorkspaceManager {
     return unlinked;
   }
 
-  public async preflightSwarmCleanup(swarmId: string, repoRoot: string | null): Promise<void> {
+  public async preflightSwarmCleanup(swarmId: string, repoRoot: string | null, registry?: string): Promise<void> {
     if (!/^[a-zA-Z0-9_-]+$/.test(swarmId)) throw new SwarmError("INVALID_NAME", "团队 ID 无效");
     for (const parent of [this.paths.worktreesDir, this.paths.clonesDir]) {
       const dir = path.join(parent, swarmId);
@@ -973,30 +1075,40 @@ export class WorkspaceManager implements IWorkspaceManager {
       if (!stat.isDirectory() || stat.isSymbolicLink() || path.relative(canonicalizePath(dir), dir))
         throw new SwarmError("PERMISSION_DENIED", "团队目录已被替换：" + dir);
       await assertRemovable(dir);
-      if (parent !== this.paths.worktreesDir || !repoRoot || !fs.existsSync(repoRoot)) continue;
-      const { stdout } = await this.runGit(["-C", repoRoot, "worktree", "list", "--porcelain", "-z"]);
-      for (const row of stdout.split("\0\0")) {
-        const fields = row.split("\0");
-        const wt = fields[0]?.slice("worktree ".length);
-        if (wt && !path.relative(path.dirname(wt), dir) &&
-            fields.some(f => f === "locked" || f.startsWith("locked ")))
-          throw new SwarmError("PERMISSION_DENIED", "Git 工作树已锁定：" + wt + "。请先核对锁定原因。");
+      if (parent !== this.paths.worktreesDir) continue;
+      const root = registry ?? repoRoot;
+      if (registry && (!fs.existsSync(path.join(registry, ".git")) || path.relative(registry, canonicalizePath(registry)))) {
+        throw new SwarmError("PERMISSION_DENIED", "无法核验原仓库的 Git 工作树登记：" + registry);
+      }
+      if (!root || !fs.existsSync(root)) continue;
+      const { stdout } = await this.runGit(["-C", root, "worktree", "list", "--porcelain", "-z"]);
+      const entries = parseWorktrees(stdout).filter(wt => !path.relative(path.dirname(wt.root), dir));
+      for (const wt of entries) {
+        if (wt.locked) throw new SwarmError("PERMISSION_DENIED", "Git 工作树已锁定：" + wt.root + "。请先核对锁定原因。");
+      }
+      if (registry) {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.isDirectory() && !entries.some(wt => !path.relative(wt.root, path.join(dir, entry.name))))
+            throw new SwarmError("PERMISSION_DENIED", "未找到成员工作树登记：" + entry.name);
+        }
       }
     }
   }
 
   public async cleanupSwarmWorkspaces(
     swarmId: string,
-    repoRoot: string | null
+    integrationRoot: string | null,
+    registry?: string
   ): Promise<void> {
-    await this.preflightSwarmCleanup(swarmId, repoRoot);
+    await this.preflightSwarmCleanup(swarmId, integrationRoot, registry);
+    const repoRoot = registry ?? integrationRoot;
     const swarmWtRoot = path.join(this.paths.worktreesDir, swarmId);
     if (fs.existsSync(swarmWtRoot)) {
       for (const entry of fs.readdirSync(swarmWtRoot, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
         const wtPath = path.join(swarmWtRoot, entry.name);
         await this.unlinkManagedJunctions(wtPath);
-        if (repoRoot && fs.existsSync(repoRoot) && fs.existsSync(path.join(wtPath, ".git")))
+        if (repoRoot && (registry || (fs.existsSync(repoRoot) && fs.existsSync(path.join(wtPath, ".git")))))
           await this.runGit(["-C", repoRoot, "worktree", "remove", "--force", wtPath]);
       }
       await this.removeDirWithRetry(swarmWtRoot);
