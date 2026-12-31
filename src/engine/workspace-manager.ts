@@ -436,6 +436,9 @@ export class WorkspaceManager implements IWorkspaceManager {
         throw new SwarmError("PERMISSION_DENIED", prefix + (error instanceof Error ? error.message : String(error)), context);
       }
       const issues = error.issues.map(issue => {
+        if (member.phase === "KILLED") {
+          return { ...issue, suggestion: "该代成员已终止，请协调者核对保留目录和权限，不能把问题交给同名新成员。" };
+        }
         switch (issue.code) {
           case 5:
             return { ...issue, suggestion: "请原成员核对生成方式。非敏感产物应在目标目录独占新建临时文件，写完关闭后同目录原子替换，不从私有目录直接移出。" };

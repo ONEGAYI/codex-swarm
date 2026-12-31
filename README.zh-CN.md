@@ -116,7 +116,7 @@ flowchart LR
   - `workspace: "share"`：在 `~/.codex-swarm/worktrees/` 下创建独立 Git worktree，并自动为已被 Git 忽略的 `node_modules`、`.venv`、`venv` 创建目录联接（Windows Junction / POSIX Symlink）。
   - `workspace: "branch"`：使用 `git clone --no-hardlinks` 创建完全独立的 Git 仓库副本。
   - **Windows 启动检查**：分配目录请用 `scratch/pilot/**`，不要写成 `scratch/pilot*`。派生或恢复可写线程前，宿主会补建目录，并通过系统 Windows PowerShell 分别检查沙箱刷新权限和文件创建权限。Swarm 保留已有成果，不改权限。创建新工作空间不会覆盖同名工作树或分支。
-  - **Windows 交接检查**：`share`、`branch` 成员报完成前，宿主检查工作区的删除权限，包括 Git 忽略的构建产物。团队收尾前再查仍在册的独立工作区。若返回 `workspace_handoff`，本次 `done` 没有发出，团队仍可工作。请原成员按[交接受阻时的处理步骤](docs/shared-host.zh-CN.md#交接受阻时怎么办)修复后重试。
+  - **Windows 交接检查**：`share`、`branch` 成员报完成前，宿主检查工作区的删除权限，包括 Git 忽略的构建产物。团队收尾前再查仍在册的独立工作区。若返回 `workspace_handoff`，本次 `done` 没有发出，团队仍可工作。等成员空闲或按[交接受阻时的处理步骤](docs/shared-host.zh-CN.md#交接受阻时怎么办)修复后重试。
   - **共享工作区归因**：只根据线程成功完成的文件变更点名报告越界。仅凭 Git 或 diff 无法判断作者的变更，改为团队核对提示。
 - **批量原语与对抗式验收**：支持批量 `add{members}`、批量门禁 `merge{names, acceptance_cmd}`（冲突或验收失败时自动原子回滚至 `preBatchHead`）以及批量 `kill{names | all_workers}`。名为 `verifier`、`reviewer`、`auditor`、`scout`、`inspector`、`attacker` 的成员默认以 `sandbox: "read-only"` 启动，并自动注入对抗式验证协议。
 - **零 Token 确定性巡检与原位热切模**：`DeterministicMonitor` 自动监测上下文压缩退化（`compaction_count > 2`）、`[quota]` 限流、未处理消息、未回复 `@mention` 以及等待环（`[stall]`），并支持通过 `thread/settings/update` 原位热切换模型（已停止线程自动回退 `thread/resume`）。

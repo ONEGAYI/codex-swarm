@@ -10,11 +10,11 @@ import {
   validateLogicalMemberName
 } from "../shared/constants.js";
 import type {
-  BoardMessageRecord,
   CallerContext,
   ChannelOp,
   EffortLevel,
   IAppServerClient,
+  IMentionRouter,
   IWorkspaceManager,
   MemberRecord,
   SandboxMode,
@@ -61,6 +61,8 @@ const COORDINATOR_THREAD_SOURCE_KINDS: readonly ThreadSourceKind[] = [
   "exec",
   "appServer"
 ];
+
+type Recipients = ReturnType<IMentionRouter["resolveRecipients"]>;
 
 interface WorkerStartFailure {
   name: string;
@@ -1186,7 +1188,7 @@ export class RosterManager {
 
     return this.withRosterLock(swarmId, async () => {
       const swarm = this.deps.store.getSwarm(swarmId);
-      if (!swarm) throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarmId}" does not exist.`, { swarmId });
+      if (swarm?.status !== "ACTIVE") throw new SwarmError("MEMBER_NOT_FOUND", "Team is no longer active.", { swarmId });
       const targetName = input.name?.trim() || resolved.actorName;
       const target =
         targetName === COORDINATOR_LOGICAL_NAME
@@ -1547,31 +1549,60 @@ export class RosterManager {
     });
   }
 
-  /** Keep roster changes out of the gap between checking the workspace and recording success. */
-  public async publishDone(
+  private async checkHandoff(member: MemberRecord): Promise<void> {
+    const { workspaces } = this.deps;
+    if (workspaces.preflightHandoff) return workspaces.preflightHandoff(member);
+    if (process.platform === "win32") {
+      throw new SwarmError("PERMISSION_DENIED", "done 未发布：当前宿主不支持工作区交接检查。", {
+        stage: "workspace_handoff", instance_id: member.instanceId, workspace_path: member.workspacePath
+      });
+    }
+  }
+
+  private assertIdleWriter(worker: MemberRecord, before = worker): void {
+    if (worker.activeTurnId || worker.runState === "working" || this.deps.wakeups.hasPendingStart(worker) ||
+        worker.lastCompletedTurnId !== before.lastCompletedTurnId || worker.updatedAtMs !== before.updatedAtMs) {
+      throw new SwarmError("MEMBER_NOT_IDLE",
+        `done 未发布：${worker.instanceId} 正在工作或在检查期间恢复了活动。请等成员空闲后重新收尾。`,
+        { stage: "workspace_handoff", instance_id: worker.instanceId, workspace_path: worker.workspacePath });
+    }
+  }
+
+  /** Resolve mentions after any earlier add, then keep roster changes out of the handoff. */
+  public async publishDone<T>(
     swarmId: string,
     sender: string,
-    publish: () => BoardMessageRecord
-  ): Promise<BoardMessageRecord> {
+    route: () => Recipients,
+    publish: (recipients: Recipients) => T
+  ): Promise<T> {
     return this.withRosterLock(swarmId, async () => {
-      const { store, workspaces } = this.deps;
+      const { store } = this.deps;
       if (store.getSwarm(swarmId)?.status !== "ACTIVE") {
         throw new SwarmError("MEMBER_NOT_FOUND", "Team is no longer active.");
       }
+      const recipients = route();
       if (sender !== COORDINATOR_INSTANCE_ID) {
         const worker = store.getMemberByInstanceId(swarmId, sender);
         if (worker?.phase !== "RUNNING") throw new SwarmError("MEMBER_KILLED", "Worker is no longer active.");
-        await workspaces.preflightHandoff?.(worker);
-        return publish();
+        if (worker.workspaceMode !== "inherit") await this.checkHandoff(worker);
+        return publish(recipients);
       }
+      if (recipients.length) return publish(recipients);
 
-      // Recheck even after a worker posted done: a later build may have left new files.
-      for (const member of store.listMembers(swarmId, { includeKilled: false })) {
-        if (member.role === "worker" && member.workspaceMode !== "inherit") {
-          await workspaces.preflightHandoff?.(member);
-        }
+      // Failed starts may retain a checkout. An inherit helper can also write to its parent's tree.
+      const members = store.listMembers(swarmId);
+      const isolated = members.filter(m => m.role === "worker" && m.workspaceMode !== "inherit");
+      const roots = new Set(isolated.map(m => m.workspacePath));
+      const writers = process.platform === "win32"
+        ? members.filter(m => m.phase === "RUNNING" && m.role === "worker" && roots.has(m.workspacePath))
+        : [];
+      for (const writer of writers) this.assertIdleWriter(writer);
+      for (const member of isolated) await this.checkHandoff(member);
+      // Wakeups don't take the roster lock. Never publish a stale result after a new turn.
+      for (const writer of writers) {
+        this.assertIdleWriter(store.getMemberByInstanceId(swarmId, writer.instanceId)!, writer);
       }
-      const record = publish();
+      const record = publish(recipients);
       store.clearMonitorAlertsForSwarm(swarmId);
       store.setSwarmStatus(swarmId, "COMPLETED");
       const aliveMembers = store.listMembers(swarmId, { includeKilled: false });

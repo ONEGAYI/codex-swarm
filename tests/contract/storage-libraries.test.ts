@@ -1,6 +1,6 @@
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { spawn } from "node:child_process";
+import { withLockedFiles } from "./windows-lock.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -421,13 +421,7 @@ it.runIf(process.platform === "win32")("isolates a Windows sharing violation wit
   const secondFile = path.join(blocked, "output.log");
   fs.writeFileSync(file, "locked");
   fs.writeFileSync(secondFile, "also locked");
-  const holder = spawn(path.join(process.env.SystemRoot!, "System32/WindowsPowerShell/v1.0/powershell.exe"),
-    ["-NoProfile", "-NonInteractive", "-Command",
-      "$f=[IO.File]::Open($env:LOCK_FILE,'Open','Read','ReadWrite'); $s=[IO.File]::Open($env:SECOND_LOCK,'Open','Read','ReadWrite'); [Console]::WriteLine('ready'); [void][Console]::ReadLine(); $f.Dispose(); $s.Dispose()"],
-    { windowsHide: true, env: { ...process.env, LOCK_FILE: file, SECOND_LOCK: secondFile } });
-  const exit = once(holder, "exit");
-  try {
-    await once(holder.stdout, "data", { signal: AbortSignal.timeout(8000) });
+  await withLockedFiles([file, secondFile], async () => {
     const targets = [{ library: "current", id }];
     const all = await call("swarm_storage", { scope: "all", targets });
     expect(all.batchToken).toBeUndefined();
@@ -449,10 +443,7 @@ it.runIf(process.platform === "win32")("isolates a Windows sharing violation wit
     expect(fs.existsSync(dir)).toBe(false);
     expect(fs.readFileSync(path.join(blocked, "changes"), "utf8")).toBe("dirty");
     expect(current.listWorkerThreadIdsForCleanup(id)).toContain("new-worker");
-  } finally {
-    holder.stdin.end("\n");
-    await exit;
-  }
+  });
   const next = await call("swarm_storage", { scope: "workspace", targets: [{library:"current", id}] });
   expect(next.plans[0].workspaces[0].instance).toBe("dev#1");
 });

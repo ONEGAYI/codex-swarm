@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { EventEmitter, once } from "node:events";
+import { EventEmitter } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import http from "node:http";
@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as removal from "../../src/engine/removal-check.js";
 import { workerCaller } from "../../src/engine/worker-transport.js";
 import { executeToolCall } from "../../src/mcp/tool-dispatch.js";
+import { withLockedFiles } from "./windows-lock.js";
 import {
   startSwarmMcpServer,
   type RunningSwarmMcpServer
@@ -1000,22 +1001,13 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
       fs.writeFileSync(file, "preserve");
       const before = await call({ action: "status" });
       const close = () => call({ kind: "done", text: "[done] Close team" }, "post_message");
-      const holder = spawn(path.join(process.env.SystemRoot!, "System32/WindowsPowerShell/v1.0/powershell.exe"),
-        ["-NoProfile", "-NonInteractive", "-Command",
-          "$f=[IO.File]::Open($env:LOCK_FILE,'Open','Read','ReadWrite'); [Console]::WriteLine('ready'); [void][Console]::ReadLine(); $f.Dispose()"],
-        { windowsHide: true, env: { ...process.env, LOCK_FILE: file } });
-      const exit = once(holder, "exit");
-      try {
-        await once(holder.stdout, "data", { signal: AbortSignal.timeout(8000) });
+      await withLockedFiles([file], async () => {
         expect(await close()).toMatchObject({ error_code: "PERMISSION_DENIED",
           details: { stage: "workspace_handoff", instance_id: author.instanceId,
             issues: [{ code: 32, path: file, suggestion: expect.stringMatching(/占用.*重试/) }] } });
         expect(await call({ action: "status" })).toMatchObject({ head_seq: before.head_seq, swarm_status: "ACTIVE" });
         expect(server.store.getMemberByInstanceId(swarm_id, author.instanceId)?.runState).toBe("waiting");
-      } finally {
-        holder.stdin.end("\n");
-        await exit;
-      }
+      });
       expect(await close()).toMatchObject({ kind: "done", seq: before.head_seq + 1 });
       expect(server.store.getSwarm(swarm_id)?.status).toBe("COMPLETED");
       expect(probe.mock.calls.map(args => args[0])).toEqual(Array(3).fill(author.workspacePath));

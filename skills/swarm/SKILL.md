@@ -143,7 +143,7 @@ On Windows, moving files out of private temporary directories can preserve sandb
 
 ## 8. Batch Gated `merge` & Batch `kill`
 
-- **Windows handoff**: The host checks delete access, including ignored outputs, before each isolated worker's `done` and again on remaining isolated workers at team close. If `details.stage` is `workspace_handoff`, the post did not land. Keep the team active. Use `instance_id` and `issues` to route the fix to the original worker before teardown. Check how outputs were created (code 5) or release your own handles (32/33). Retry `done` only after verifying the fix, or post a `blocker` to the parent. Do not change ACLs, elevate, or discard work.
+- **Windows handoff**: The host checks delete access, including ignored outputs, before each isolated worker's `done` and again on remaining isolated checkouts at team close. If `details.stage` is `workspace_handoff`, the post did not land. On `MEMBER_NOT_IDLE`, wait for the writers to park. On `PERMISSION_DENIED`, use `instance_id` and `issues` to route the fix to the original worker before teardown. For a retired generation, the coordinator must inspect the retained path instead. Check how outputs were created (code 5) or release your own handles (32/33). Retry `done` only after verifying the fix, or post a `blocker` to the parent. Do not change ACLs, elevate, or discard work.
 
 - **Batch gated `merge{names}`**: for `share`/`branch` workers, merge together in one call (`strategy`: `merge-no-ff` / `fast-forward` / `cherry-pick` / `squash`):
   ```json
