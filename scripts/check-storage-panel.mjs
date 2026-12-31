@@ -117,6 +117,7 @@ try {
   let submissions = 0;
   let scans = 0;
   let loseNextRead = false;
+  let parallelPreview;
   page.on("pageerror", (e) => errors.push(e.message));
   await page.exposeFunction("rpc", async ({ name, arguments: args }) => {
     if (name === "swarm_board" && showBoard) return { structuredContent: {
@@ -141,6 +142,8 @@ try {
       loseNextRead = false;
       return { isError: true, content: [{ type: "text", text: "临时连接中断" }] };
     }
+    if (name === "swarm_storage" && args.progress && parallelPreview)
+      return { structuredContent: { progress: parallelPreview } };
     const result = await storageCall(storage, owner, name, args);
     if (previousService && name === "swarm_storage" && result.structuredContent?.teams) {
       for (const item of result.structuredContent.teams) {
@@ -492,6 +495,29 @@ try {
   await show("仍连接旧版服务");
   await show("全部 26");
   assert.ok(await app.getByLabel("清理缓存", { exact: true }).first().isVisible());
+  showBoard = false;
+  const active = ["工作流优化 · 恢复与集成验收", "编辑器 · 渲染性能", "工作区权限核查"].map((title, i) => ({
+    team: { title, id: "test" + i, library: "current" }, teamIndex: 10 + i,
+    stage: i === 1 ? "checking" : "deleting",
+    current: { kind: "history", name: "11111111-2222-4444-8888-00000000000" + i, bytes: 215961 }
+  }));
+  parallelPreview = {
+    ...active[0], active, id: "11111111-2222-4444-8888-000000000000", scope: "all", teamCount: 29,
+    remaining: 186, remainingBytes: 1620000000, total: 240, completed: 54, removedBytes: 136839168,
+    skipped: 0, failed: 0, excludedTeams: 4
+  };
+  await page.setViewportSize({ width: 380, height: 900 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.evaluate(() => {
+    const frame = document.querySelector("iframe");
+    frame.srcdoc = frame.srcdoc;
+  });
+  await show("剩余 186 项");
+  await show("并行处理 3 个团队");
+  for (const entry of active) await show(entry.team.title);
+  assert.equal(await app.getByRole("progressbar").getAttribute("value"), "54");
+  assert.ok(await view.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await snap("parallel-cleanup");
   assert.deepEqual(errors, []);
   console.log(
     "PASS: packaged panel · storage, archive/restore, tracked Rust cleanup, lost read, remount without resubmitting, agent handoff and explicit delete"

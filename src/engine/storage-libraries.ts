@@ -11,7 +11,7 @@ export type Library = "current" | "legacy";
 
 // Only the plugin's fixed parent is a legacy store. Never accept filesystem paths from the panel.
 export class StorageLibraries {
-  readonly batch = new StorageBatch((library) => this.get(library));
+  readonly batch: StorageBatch;
   private readonly inventory = new WorkspaceInventory();
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
@@ -27,8 +27,10 @@ export class StorageLibraries {
     private readonly host: Pick<IAppServerClient, "request">,
     home: string,
     private readonly codexHome: string,
-    owned: ReadonlySet<string>
+    owned: ReadonlySet<string>,
+    localCleanupHost?: () => IAppServerClient
   ) {
+    this.batch = new StorageBatch(library => this.get(library), localCleanupHost);
     this.legacyDb =
       path.basename(home) === "swarm-local" ? path.join(path.dirname(home), "state-v3.sqlite") : null;
     this.current = new StorageManager(store, host, home, codexHome, {

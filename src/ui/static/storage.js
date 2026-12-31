@@ -93,7 +93,6 @@ export function storageView(root, call, back) {
   }
 
   function drawProgress(p) {
-    const item = p.current;
     const scope = p.scope === "cache" ? "清理构建缓存" : "清理 · " + scopes[p.scope];
     const phase = { verifying: "复核清单", checking: "核对目标", deleting: "正在删除" };
     const kinds = { cache: "缓存目录", workspace: "工作区", history: "子会话", board: "团队看板" };
@@ -103,15 +102,37 @@ export function storageView(root, call, back) {
     meter.max = p.total;
     meter.value = p.total - p.remaining;
     const detail = node("div", "", "currentTarget");
-    detail.append(
-      row(node("small", sourceName(p.team.library) + " · 团队 " + p.teamIndex + " / " + p.teamCount),
-        node("b", phase[p.stage])),
-      node("h3", p.team.title || p.team.id)
-    );
-    if (item) {
-      const parts = [item.instance, kinds[item.kind], item.bytes ? format(item.bytes) : ""].filter(Boolean);
-      detail.append(node("span", parts.join(" · ")));
-      if (item.kind !== "board") detail.append(node("code", item.name));
+    const active = p.active ?? [p];
+    if (!active.length) {
+      detail.append(node("small", p.remaining ? "正在准备清理…" : "正在汇总清理结果…"));
+    } else if (active.length > 1) {
+      detail.classList.add("parallel");
+      detail.append(row(node("strong", "并行处理 " + active.length + " 个团队"),
+        node("span", "共 " + p.teamCount + " 个团队", "meta")));
+      for (const { team, teamIndex, stage, current } of active) {
+        const title = node("h3", teamIndex + " · " + (team.title || team.id));
+        title.title = sourceName(team.library) + " · " + (team.title || team.id);
+        detail.append(row(title, node("b", phase[stage])));
+        if (current) {
+          const text = [current.instance, kinds[current.kind], current.bytes ? format(current.bytes) : "",
+            current.kind !== "board" ? current.name : ""].filter(Boolean).join(" · ");
+          const target = node("small", text);
+          target.title = text;
+          detail.append(target);
+        }
+      }
+    } else {
+      const { team, teamIndex, stage, current: item } = active[0];
+      detail.append(
+        row(node("small", sourceName(team.library) + " · 团队 " + teamIndex + " / " + p.teamCount),
+          node("b", phase[stage])),
+        node("h3", team.title || team.id)
+      );
+      if (item) {
+        const parts = [item.instance, kinds[item.kind], item.bytes ? format(item.bytes) : ""].filter(Boolean);
+        detail.append(node("span", parts.join(" · ")));
+        if (item.kind !== "board") detail.append(node("code", item.name));
+      }
     }
     panel.append(
       row(node("h2", scope), node("small", "共 " + p.total + " 项")),
@@ -121,7 +142,7 @@ export function storageView(root, call, back) {
       node("p", "已清理 " + p.completed + " 项 · " + format(p.removedBytes) +
         "　跳过 " + p.skipped + "　失败 " + p.failed, "counts"),
       detail,
-      node("p", "剩余量包含当前项，按清单大小统计。" +
+      node("p", "剩余量包含处理中项目，按清单大小统计。" +
         (p.excludedTeams ? "预览时已排除 " + p.excludedTeams + " 个团队。" : ""), "hint")
     );
     storage.replaceChildren(panel);
