@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WorkspaceManager } from "../../src/engine/workspace-manager.js";
+import { WorkspaceOps } from "../../src/engine/workspace-ops.js";
 import { AppServerClient } from "../../src/protocol/app-server-client.js";
 import { resolveCodexBinary } from "../../src/protocol/binary-resolver.js";
 import { getSwarmPaths } from "../../src/shared/constants.js";
@@ -443,6 +444,30 @@ function initTempGitRepo(): {
 }
 
 describe("engine/workspace-manager", () => {
+  it("uses the same base for pre-existing edits and fallback audits in unbound subdirectory chats", async () => {
+    const { repoRoot, store, manager } = initTempGitRepo();
+    try {
+      const cwd = path.join(repoRoot, "src", "parser");
+      const { swarm } = store.createSwarm({ swarmId: "unbound", cwd, repoRoot, coordinatorModel: "gpt-5" });
+      fs.appendFileSync(path.join(cwd, "index.ts"), "// existing edit");
+      const alerts: string[] = [];
+      const ops = new WorkspaceOps(store, manager, async (_, text) => { alerts.push(text); });
+      await ops.refreshBaseline(swarm);
+      const worker = store.addMember({
+        swarmId: "unbound", logicalName: "editor", parentInstanceId: "coordinator#1",
+        model: "gpt-5", sandboxMode: "workspace-write", workspaceMode: "inherit",
+        workspacePath: cwd, ownedPaths: ["owned.ts"]
+      });
+      await ops.auditTurn(worker);
+      expect(alerts).toEqual([]);
+      fs.writeFileSync(path.join(cwd, "new.txt"), "new");
+      await ops.auditTurn(worker);
+      expect(alerts).toEqual([expect.stringContaining("new.txt")]);
+    } finally {
+      store.close();
+    }
+  });
+
   it("detects Git repo root, enforces inherit ownedPaths leases, and audits out-of-bounds diffs", async () => {
     const { repoRoot, store, manager } = initTempGitRepo();
     try {

@@ -111,6 +111,7 @@ export interface GitWorkspaceBinding {
   workspace_path: string;
   /** Present only if a subdirectory, not the whole Git tree, was selected. */
   checkout_path?: string;
+  directory_id?: string;
   git_branch: string;
   base_commit: string;
 }
@@ -286,11 +287,14 @@ export interface SwarmAddMemberSpec {
   speed?: string;
 }
 
-export interface SwarmToolInput {
-  action: SwarmAction;
+export interface WorkspaceSelection {
   workspace_path?: string;
   repo_path?: string;
   worktree_path?: string;
+}
+
+export interface SwarmToolInput extends WorkspaceSelection {
+  action: SwarmAction;
   resume_swarm_id?: string;
   name?: string;
   names?: string[];
@@ -701,7 +705,7 @@ export interface IMentionRouter {
 export interface IWorkspaceManager {
   detectGitRepoRoot(cwd: string): Promise<string | null>;
   /** Resolve an existing binding without retargeting it, or prepare the first one. */
-  resolveBinding?(swarm: SwarmRecord, repoPath?: string, worktreePath?: string, workspacePath?: string): Promise<WorkspaceBinding>;
+  resolveBinding?(swarm: SwarmRecord, selection: WorkspaceSelection | string, worktreePath?: string): Promise<WorkspaceBinding>;
   prepareWorkspace(params: {
     swarmId: string;
     baseCwd: string;

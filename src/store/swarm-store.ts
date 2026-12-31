@@ -36,7 +36,7 @@ import type {
   WorkspaceMode
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
-import { boundGitRoot, normalizeOwnedPattern } from "../shared/paths.js";
+import { ALLOWED_FRAME_EXTENSIONS, boundGitRoot, normalizeOwnedPattern } from "../shared/paths.js";
 
 type ChannelActor = {
   swarmId: string;
@@ -551,10 +551,12 @@ export class SwarmStore {
           .run(resume.bridgeSessionId, swarmId);
       }
       const receipt = JSON.stringify(binding);
+      // A subdirectory's filesystem identity is only available after worktree add.
+      const { directory_id: _identity, ...intent } = binding;
       const repoRoot = boundGitRoot(binding);
       const result = this.db.prepare(`UPDATE swarms SET repo_root=?, binding_json=?, pending_binding_json=NULL, updated_at_ms=?
         WHERE swarm_id=? AND (pending_binding_json IS NULL OR pending_binding_json=?)`)
-        .run(repoRoot, receipt, now, swarmId, receipt);
+        .run(repoRoot, receipt, now, swarmId, JSON.stringify(intent));
       if (!result.changes) throw new SwarmError("PERMISSION_DENIED", "The pending workspace changed. Retry the original bind.");
       this.db.prepare("UPDATE members SET workspace_path=?, git_branch=?, updated_at_ms=? WHERE swarm_id=? AND instance_id=?")
         .run(binding.workspace_path, binding.git_branch ?? null, now, swarmId, COORDINATOR_INSTANCE_ID);
@@ -1313,6 +1315,18 @@ export class SwarmStore {
     const now = params.nowMs ?? Date.now();
     const mentions = [...new Map((params.mentions ?? []).map((m) => [m.targetInstanceId, m])).values()];
     const brief = params.kind === "brief";
+    // Legacy relative image references belong to the original chat forever.
+    // Freeze new ones at publication so replay and live delivery agree after a bind.
+    let artifacts = params.artifacts ?? [];
+    if (swarm.binding && artifacts.length) {
+      const base = this.getMemberByInstanceId(swarm.swarmId, params.senderInstanceId)?.workspacePath
+        ?? swarm.binding.workspace_path;
+      artifacts = artifacts.map(item => {
+        const file = item.path;
+        if (!file || path.isAbsolute(file) || !ALLOWED_FRAME_EXTENSIONS.has(path.extname(file).toLowerCase())) return item;
+        return { ...item, path: path.resolve(base, file.replace(/\\/g, "/")) };
+      });
+    }
     let bodyText = params.text;
     if (brief && params.text.length > 400) {
       const target = params.briefTargetName ?? mentions[0]?.mentionToken.replace(/^@/, "") ?? "worker";
@@ -1337,7 +1351,7 @@ export class SwarmStore {
       bodyText,
       brief ? params.text : null,
       brief ? params.text.length : null,
-      JSON.stringify(params.artifacts ?? []),
+      JSON.stringify(artifacts),
       params.deliveryMode ?? "queue",
       JSON.stringify(mentions),
       now
@@ -1367,7 +1381,7 @@ export class SwarmStore {
       bodyText,
       fullBriefText: brief ? params.text : null,
       briefCharCount: brief ? params.text.length : null,
-      artifacts: params.artifacts ?? [],
+      artifacts,
       deliveryMode: params.deliveryMode ?? "queue",
       mentions,
       createdAtMs: now

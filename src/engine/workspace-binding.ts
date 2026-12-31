@@ -1,14 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { SwarmHomePaths } from "../shared/constants.js";
-import type { GitWorkspaceBinding, SwarmRecord, WorkspaceBinding } from "../shared/contracts.js";
+import type { GitWorkspaceBinding, SwarmRecord, WorkspaceBinding, WorkspaceSelection } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
 import { canonicalizePath, isPathWithinRoots } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
 import { parseWorktrees } from "./git-worktrees.js";
 import { directoryIdentity } from "./storage-workspace.js";
 
-type Selection = { repoPath?: string; worktreePath?: string; workspacePath?: string };
 type Git = (args: string[]) => Promise<{ stdout: string }>;
 type Checkout = { common: string; gitDir: string; head: string; ref: string };
 const same = (a: string, b: string) => !path.relative(a, b);
@@ -71,6 +70,10 @@ export class WorkspaceBinder {
         !isPathWithinRoots(workspace, [target]) || checkoutRoot(workspace) !== target) {
       deny("Integration directory moved or was redirected.", { target, workspace });
     }
+    const id = binding.checkout_path ? directoryIdentity(workspace) : undefined;
+    if (binding.directory_id && binding.directory_id !== id) {
+      deny("The selected Git subdirectory changed. Restore the original directory.", { workspace });
+    }
     const tree = inspected ?? await this.inspect(target);
     if (!same(path.join(repo, ".git"), tree.common) || same(tree.common, tree.gitDir) ||
         !tree.ref.startsWith("refs/heads/") || tree.ref.startsWith("refs/heads/swarm/")) {
@@ -88,7 +91,8 @@ export class WorkspaceBinder {
       deny("Integration checkout changed. Restore the expected branch before continuing.",
         { expected: binding, actual: { branch, head: tree.head } });
     }
-    return binding;
+    if (id && directoryIdentity(workspace) !== id) deny("The selected Git subdirectory changed during binding.", { workspace });
+    return id ? { ...binding, directory_id: id } : binding;
   }
 
   private async create(swarm: SwarmRecord, repo: string, head: string, relative: string) {
@@ -142,7 +146,8 @@ export class WorkspaceBinder {
     return this.verify(pending ?? receipt, true);
   }
 
-  public async resolve(swarm: SwarmRecord, { repoPath, worktreePath, workspacePath }: Selection): Promise<WorkspaceBinding> {
+  public async resolve(swarm: SwarmRecord, input: WorkspaceSelection): Promise<WorkspaceBinding> {
+    const { repo_path: repoPath, worktree_path: worktreePath, workspace_path: workspacePath } = input;
     if (Boolean(workspacePath) === Boolean(repoPath || worktreePath)) {
       throw new SwarmError("INVALID_NAME", "Use workspace_path alone or repo_path and/or worktree_path.");
     }

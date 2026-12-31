@@ -296,8 +296,7 @@ export function resolveBoardFrame(orchestrator: ISwarmOrchestrator, swarmId: str
     return { error: "Missing or invalid path parameter", status: 400 };
   }
 
-  const { swarm } = orchestrator.getSwarmSnapshot(swarmId);
-  const baseCwd = swarm.binding?.workspace_path ?? swarm.cwd;
+  const baseCwd = orchestrator.getSwarmSnapshot(swarmId).swarm.cwd;
   const allowedRoots = orchestrator.getAllowedRootsForSwarm(swarmId);
 
   const resolvedCandidate = isWindowsOrPosixAbsolute(rawPath)

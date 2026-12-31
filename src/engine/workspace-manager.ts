@@ -17,7 +17,8 @@ import type {
   MergeStrategy,
   SwarmRecord,
   WorkspaceBinding,
-  WorkspaceMode
+  WorkspaceMode,
+  WorkspaceSelection
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
 import {
@@ -169,9 +170,11 @@ export class WorkspaceManager implements IWorkspaceManager {
     }
   }
 
-  public resolveBinding(swarm: SwarmRecord, repoPath?: string, worktreePath?: string, workspacePath?: string): Promise<WorkspaceBinding> {
+  public resolveBinding(swarm: SwarmRecord, selection: WorkspaceSelection | string, worktreePath?: string): Promise<WorkspaceBinding> {
+    // Also accept the original (swarm, repoPath, worktreePath?) provider call.
+    const input = typeof selection === "string" ? { repo_path: selection, worktree_path: worktreePath } : selection;
     return new WorkspaceBinder(this.paths, this.store, args => this.runGit(args), (root, rel) => this.isGitIgnored(root, rel))
-      .resolve(swarm, { repoPath, worktreePath, workspacePath });
+      .resolve(swarm, input);
   }
 
   public async prepareWorkspace(params: {

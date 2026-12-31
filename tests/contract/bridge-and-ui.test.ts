@@ -1169,13 +1169,41 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
     expect(await call(bind)).toEqual(receipt);
     const frame = path.join(receipt.workspace_path, "menu.png");
     fs.writeFileSync(frame, "test");
-    expect(resolveBoardFrame(server.lifecycle, swarm_id, "menu.png")).toMatchObject({ realPath: frame });
-    expect(resolveBoardFrame(server.lifecycle, swarm_id, "../menu.png")).toMatchObject({ status: 403 });
+    await call({ kind: "review", text: "preview", artifacts: [
+      { kind: "screenshot", path: "menu.png" }, { kind: "screenshot", path: "../menu.png" }
+    ] }, "post_message");
+    const images = server.lifecycle.getSwarmSnapshot(swarm_id).recentMessages[0]!.artifacts;
+    expect(resolveBoardFrame(server.lifecycle, swarm_id, images[0]!.path!)).toMatchObject({ realPath: frame });
+    expect(resolveBoardFrame(server.lifecycle, swarm_id, images[1]!.path!)).toMatchObject({ status: 403 });
     expect(await call({ action: "add", name: "dev", brief: "Edit" }))
       .toMatchObject({ added: [{ workspace_path: receipt.workspace_path }] });
     expect(await call({ action: "add", name: "helper", workspace: "share", brief: "Build" }))
       .toMatchObject({ error_code: "PERMISSION_DENIED", message: expect.stringMatching(/inherit/) });
+    fs.renameSync(receipt.workspace_path, receipt.workspace_path + "-saved");
+    fs.mkdirSync(receipt.workspace_path);
+    expect(await call(bind)).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(await call({ action: "add", name: "next", brief: "Edit" })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    fs.rmdirSync(receipt.workspace_path);
+    fs.renameSync(receipt.workspace_path + "-saved", receipt.workspace_path);
+    expect(await call(bind)).toEqual(receipt);
     expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("keeps review frames distinct from same-named artifacts posted after binding", async () => {
+    const { call, cwd, repo, server, swarm_id } = await bindingHarness(true);
+    const post = (text: string) => call({ kind: "review", text, artifacts: [
+      { kind: "screenshot", path: "preview.png" }
+    ] }, "post_message");
+    const before = path.join(cwd, "preview.png");
+    fs.writeFileSync(before, "review");
+    await post("before");
+    const bound = await call({ action: "bind", workspace_path: repo });
+    const after = path.join(bound.workspace_path, "preview.png");
+    fs.writeFileSync(after, "implementation");
+    await post("after");
+    const { recentMessages } = server.lifecycle.getSwarmSnapshot(swarm_id);
+    const frames = recentMessages.map(m => resolveBoardFrame(server.lifecycle, swarm_id, m.artifacts[0]!.path!));
+    expect(frames).toMatchObject([{ realPath: before }, { realPath: after }]);
   });
 
   it("rejects ambiguous, redirected and worker-owned locations before creating any checkout", async () => {

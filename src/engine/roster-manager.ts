@@ -34,7 +34,8 @@ import type {
   SwarmStatusOutput,
   SwarmTitleOutput,
   SwarmToolInput,
-  WorkspaceMode
+  WorkspaceMode,
+  WorkspaceSelection
 } from "../shared/contracts.js";
 import type { ThreadSourceKind } from "../protocol/types.js";
 import { SwarmError, isSwarmError } from "../shared/errors.js";
@@ -443,12 +444,12 @@ export class RosterManager {
     return this.buildSwarmStatusOutput(resolved.swarm, false);
   }
 
-  private async resolveBinding(swarm: SwarmRecord, input: Pick<SwarmToolInput, "repo_path" | "worktree_path" | "workspace_path">) {
+  private async resolveBinding(swarm: SwarmRecord, input: WorkspaceSelection) {
     const { workspaces } = this.deps;
     if (!workspaces.resolveBinding) {
       throw new SwarmError("PERMISSION_DENIED", "This workspace provider does not support binding.");
     }
-    return workspaces.resolveBinding(swarm, input.repo_path, input.worktree_path, input.workspace_path);
+    return workspaces.resolveBinding(swarm, input);
   }
 
   public async verifyBinding(swarm: SwarmRecord): Promise<void> {
