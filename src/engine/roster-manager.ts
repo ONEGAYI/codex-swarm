@@ -167,6 +167,7 @@ export class RosterManager {
       settings: this.deps.workerTransport.receipt(m),
       state: m.phase === "KILLED" ? "killed" : m.runState,
       sandbox: m.sandboxMode,
+      windows_sandbox_request: this.deps.workerTransport.windowsRequest(m),
       workspace_mode: m.workspaceMode,
       workspace_path: m.workspacePath,
       owned_paths: m.ownedPaths,
@@ -872,6 +873,9 @@ export class RosterManager {
         };
       }));
 
+      if (validatedSpecs.some(item => item.sandbox !== "danger-full-access")) {
+        await this.deps.workerTransport.prepareWindowsSandbox();
+      }
       await this.deps.workspaceOps.refreshBaseline(swarm);
 
       this.batchCoordThreadLookups.add(swarm.swarmId);
@@ -1008,6 +1012,7 @@ export class RosterManager {
             workspaceMode: item.member.workspaceMode,
             workspacePath: item.member.workspacePath,
             sandboxMode: item.member.sandboxMode,
+            windowsSandbox: this.deps.workerTransport.windowsRequest(item.member),
             ownedPaths: item.member.ownedPaths,
             channels: item.member.channels,
             skills: item.member.skills
@@ -1055,6 +1060,7 @@ export class RosterManager {
             speed_multiplier: activeMember.speedMultiplier,
             settings: this.deps.workerTransport.receipt(activeMember),
             sandbox: activeMember.sandboxMode,
+            windows_sandbox_request: this.deps.workerTransport.windowsRequest(activeMember),
             workspace_mode: activeMember.workspaceMode,
             workspace_path: activeMember.workspacePath,
             brief_seq: item.briefSeq

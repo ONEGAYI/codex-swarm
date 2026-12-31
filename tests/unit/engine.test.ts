@@ -347,6 +347,7 @@ class MockAppServerClient implements IAppServerClient {
           : `thread-${this.threadSeq}`;
       return {
         thread: { id: threadId, attachedToThreadId: method === "thread/fork" ? (params as { threadId: string }).threadId : null },
+        runtimeWorkspaceRoots: (params as { runtimeWorkspaceRoots?: string[] }).runtimeWorkspaceRoots,
         model: (params as { model?: string })?.model ?? "gpt-6.2-sol"
       } as TResponse;
     }
@@ -1228,16 +1229,14 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
       expect(rec.lastDeliveredSeq).toBe(postBatchHead);
     }
 
-    // Headless worker config disables nested multi_agent & sets windows.sandbox on win32
+    // Use MXC for sandboxed workers without changing the requested policy.
     const workerForkCalls = appServer.calls.filter((c) => c.method === "thread/fork");
     expect(workerForkCalls).toHaveLength(3);
     for (const call of workerForkCalls) {
       const cfg = (call.params as { config?: Record<string, unknown> }).config ?? {};
       expect(cfg["features.multi_agent"]).toBe(false);
       expect(cfg["features.multi_agent_v2"]).toBe(false);
-      if (process.platform === "win32") {
-        expect(cfg["windows.sandbox"]).toBe("unelevated");
-      }
+      expect(cfg["windows.sandbox"]).toBe(process.platform === "win32" ? "mxc" : undefined);
     }
 
     // Intra-batch owned_paths conflict fails fast before spawning any member
@@ -1439,9 +1438,7 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
     expect(wakeResumeParams.developerInstructions).not.toContain("verifier");
     expect(wakeResumeParams.config["features.multi_agent"]).toBe(false);
     expect(wakeResumeParams.config["features.multi_agent_v2"]).toBe(false);
-    if (process.platform === "win32") {
-      expect(wakeResumeParams.config["windows.sandbox"]).toBe("unelevated");
-    }
+    expect(wakeResumeParams.config["windows.sandbox"]).toBe(process.platform === "win32" ? "mxc" : undefined);
     expect(wakeResumeParams.config["mcp_servers.swarm.enabled"]).toBe(false);
     expect(wakeResumeParams.config).not.toHaveProperty(["mcp_servers.swarm.env"]);
 

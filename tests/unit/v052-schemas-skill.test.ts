@@ -135,6 +135,18 @@ describe("v0.5.2 tool schemas, worker tool surface, and skill/doc parity", () =>
     }
   });
 
+  it("distinguishes MXC from the worker access mode in the tool and guides", () => {
+    for (const tools of [MCP_TOOL_DEFINITIONS, WORKER_MCP_TOOL_DEFINITIONS]) {
+      const props = tools.find(t => t.name === "swarm")!.inputSchema.properties as Record<string, JsonSchemaObject>;
+      expect(props.sandbox.description).toMatch(/read-only.*workspace-write.*MXC/);
+      expect(props.members.items?.properties?.sandbox.description).toBe(props.sandbox.description);
+    }
+    for (const file of ["skills/swarm/SKILL.md", "README.md", "README.zh-CN.md", "docs/shared-host.zh-CN.md"]) {
+      const text = fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
+      expect(text.includes("MXC") && text.includes("windows_sandbox_preflight"), file).toBe(true);
+    }
+  });
+
   it("explains workspace_handoff failures to both ends of post_message and in the guides", () => {
     for (const tools of [MCP_TOOL_DEFINITIONS, WORKER_MCP_TOOL_DEFINITIONS]) {
       const post = tools.find(t => t.name === "post_message")!;

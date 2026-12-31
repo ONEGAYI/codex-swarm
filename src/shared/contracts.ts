@@ -315,6 +315,7 @@ export interface SwarmChannelStatusView {
 export type ChannelView = SwarmChannelStatusView;
 
 export interface SwarmMemberStatusView extends WorkerSettingsView {
+  windows_sandbox_request?: "mxc" | "host";
   instance_id: string;
   name: string;
   generation: number;
@@ -380,6 +381,7 @@ export interface SwarmModelsOutput {
 }
 
 export interface SwarmAddedMemberView extends WorkerSettingsView {
+  windows_sandbox_request?: "mxc" | "host";
   instance_id: string;
   name: string;
   generation: number;

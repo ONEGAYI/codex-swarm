@@ -6,7 +6,7 @@ English | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.10.1-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.11.0-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -115,7 +115,8 @@ flowchart LR
   - `workspace: "inherit"` + `owned_paths`: Validates disjoint globs at `add` time (`OWNED_PATHS_CONFLICT`), narrows sandbox `writableRoots`, and audits per-turn `fileChange` events and workspace diffs.
   - `workspace: "share"`: Creates isolated Git worktrees under `~/.codex-swarm/worktrees/` with automatic Git-ignored dependency junctions (`node_modules`, `.venv`, `venv`).
   - `workspace: "branch"`: Creates standalone `git clone --no-hardlinks` copies when isolated Git index state is needed.
-  - **Windows worker startup**: Use relative directory leases such as `scratch/pilot/**`, not `scratch/pilot*`. Before fork or resume, the host creates missing directories and separately checks sandbox ACL access and file creation using system Windows PowerShell. Swarm retains existing work and does not change permissions. A new workspace will not overwrite an existing checkout or branch.
+  - **Windows MXC**: Local sandboxed workers request native process isolation on fork and resume so builds need not run as a separate Windows user. The access mode stays `read-only` or `workspace-write`. A failed `windows_sandbox_preflight` stops dispatch without downgrading. Only the operator should set `CODEX_SWARM_WINDOWS_SANDBOX=host` to keep the host's own policy instead. Run a test server and its checks within the same foreground command.
+  - **Windows worker startup**: Use relative directory leases such as `scratch/pilot/**`, not `scratch/pilot*`. Swarm prepares missing directories, checks ACL access and file creation, and verifies the thread's narrowed workspace roots. It preserves existing work and does not change permissions.
   - **Windows handoff**: Before accepting a `share` or `branch` worker's `done`, the host checks delete access, including Git-ignored outputs. It rechecks remaining isolated checkouts before closing the team. A `workspace_handoff` error leaves the post unpublished and the team active. Wait for busy writers to finish or ask the original worker to fix the reported output. For non-sensitive outputs, create the temporary file in the destination directory instead of moving it from a private directory.
   - **Shared edits**: Completed per-thread file changes can trigger worker-specific blockers. Unattributed Git or diff changes trigger a shared review notice instead.
 - **Batch Operations & Adversarial Verification**: Batch `add{members}`, batch `merge{names, acceptance_cmd}` (with atomic rollback to `preBatchHead` on conflict or failed gate), and batch `kill{names | all_workers}`. Reviewer names (`verifier`, `reviewer`, `auditor`, `scout`, `inspector`, `attacker`) default to `sandbox: "read-only"` and receive the Adversarial Verifier Protocol.

@@ -28,7 +28,8 @@ import type {
 import { SwarmError, isSwarmError } from "../shared/errors.js";
 import { canonicalizePath, deriveOwnedWritableRoots, hasPathTraversal } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
-import { prepareOwnedDirectories } from "./owned-directories.js";
+import { OwnedDirectoryError, prepareOwnedDirectories } from "./owned-directories.js";
+import type { WindowsSandbox } from "./windows-sandbox.js";
 import { checkSettings, parentDefaults, turnSettings, type HostSettings } from "./model-settings.js";
 
 export const DEFAULT_WORKER_MCP_ALLOWLIST: readonly string[] = [];
@@ -125,6 +126,7 @@ const VERIFIER_ROLE_ADDENDUM = [
 ].join("\n");
 
 export interface WorkerAssignmentHeaderSpec {
+  windowsSandbox?: WindowsSandbox["mode"];
   briefSeq: number;
   logicalName: string;
   instanceId: string;
@@ -144,6 +146,9 @@ export function buildWorkerAssignmentHeader(spec: WorkerAssignmentHeaderSpec): s
     `[swarm initial assignment #${spec.briefSeq} for @${spec.logicalName}]`,
     `Identity: "${spec.logicalName}" (${spec.instanceId}) | Parent: @${spec.parentName}`,
     `Workspace: ${spec.workspaceMode} (${spec.workspacePath}) | Sandbox: ${spec.sandboxMode}`,
+    ...(spec.windowsSandbox === "mxc"
+      ? ["Windows MXC: keep a dev server and its checks in one foreground command. Child processes stop when that command exits."]
+      : []),
     ...(process.platform === "win32" && spec.sandboxMode !== "read-only"
       ? ["For non-sensitive build outputs, never move files out of private temp directories: they can retain sandbox-only permissions. Create an exclusive temp file in the destination directory (e.g. tempfile.mkstemp(dir=...)), write, close, then atomically replace the output."]
       : []),
@@ -381,6 +386,8 @@ export function extractInjectableHistoryItems(
 }
 
 export class WorkerTransport {
+  private mxcReady?: Promise<void>;
+  private readonly configuredWorkers = new Set<string>();
   private readonly receipts = new Map<string, SettingsReceipt>();
   private baseConfig?: Promise<ConfigReadResponse["config"]>;
   private readonly memberMcpAllowlists = new Map<string, string[]>();
@@ -394,10 +401,49 @@ export class WorkerTransport {
   public constructor(
     private readonly appServer: IAppServerClient,
     private readonly store: SwarmStore,
-    private readonly resolveCoordinatorThreadId: (swarm: SwarmRecord) => Promise<string>
+    private readonly resolveCoordinatorThreadId: (swarm: SwarmRecord) => Promise<string>,
+    private readonly windowsSandbox: WindowsSandbox = { mode: "mxc" }
   ) {}
 
+  public async prepareWindowsSandbox(): Promise<void> {
+    const { mode, probe } = this.windowsSandbox;
+    if (process.platform !== "win32" || mode !== "mxc" || !probe) return;
+    this.mxcReady ??= this.verifyMxc(probe).catch(error => {
+      this.mxcReady = undefined;
+      throw error;
+    });
+    return this.mxcReady;
+  }
+
+  private async verifyMxc(probe: () => Promise<void>) {
+    // A thread override alone does not supersede a legacy app-server default.
+    // Never attempt a worker command to discover that mismatch.
+    const { config } = await this.readBaseConfig();
+    const observed = config.windows?.sandbox ?? "unknown";
+    if (observed !== "mxc") {
+      this.baseConfig = undefined;
+      throw new SwarmError("PERMISSION_DENIED",
+        "Swarm 的 App Server 未确认使用 MXC，已停止派工。请检查 Codex 版本和管理策略后重启 Swarm。",
+        { stage: "windows_sandbox_preflight", requested: "mxc", observed });
+    }
+    try {
+      await probe();
+    } catch {
+      throw new SwarmError("PERMISSION_DENIED",
+        "Windows MXC 启动检查失败。请核对 Codex 版本、Windows 支持与管理策略。未切换至其他沙箱。" +
+        "如果确需沿用宿主设置，请用户明确配置 CODEX_SWARM_WINDOWS_SANDBOX=host。",
+        { stage: "windows_sandbox_preflight", requested: "mxc", observed });
+    }
+  }
+
+  public windowsRequest(member: MemberRecord) {
+    return this.configuredWorkers.has(memberAllowlistKey(member.swarmId, member.instanceId))
+      ? this.windowsSandbox.mode : undefined;
+  }
+
   public reset(): void {
+    this.mxcReady = undefined;
+    this.configuredWorkers.clear();
     this.receipts.clear();
     this.baseConfig = undefined;
     this.skillCache.clear();
@@ -405,6 +451,7 @@ export class WorkerTransport {
   }
 
   public clearMemberMcpAllowlist(swarmId: string, instanceId: string): void {
+    this.configuredWorkers.delete(memberAllowlistKey(swarmId, instanceId));
     this.receipts.delete(memberAllowlistKey(swarmId, instanceId));
     this.memberMcpAllowlists.delete(memberAllowlistKey(swarmId, instanceId));
   }
@@ -418,6 +465,10 @@ export class WorkerTransport {
   }
 
   private record(member: MemberRecord, settings: SettingsReceipt) {
+    if (process.platform === "win32" && member.sandboxMode !== "danger-full-access" &&
+        (settings.source === "thread/fork" || settings.source === "thread/resume")) {
+      this.configuredWorkers.add(memberAllowlistKey(member.swarmId, member.instanceId));
+    }
     this.receipts.set(memberAllowlistKey(member.swarmId, member.instanceId), settings);
     return settings;
   }
@@ -436,6 +487,9 @@ export class WorkerTransport {
   private async workerConfig(member: MemberRecord, allowlist?: string[], restrict = false, snapshot?: ConfigSnapshot) {
     const source = snapshot ?? await this.readBaseConfig();
     const base = await this.config(allowlist, restrict, source);
+    if (process.platform === "win32" && member.sandboxMode !== "danger-full-access" && this.windowsSandbox.mode === "mxc") {
+      base["windows.sandbox"] = "mxc";
+    }
     // HotSpot locks down hsperfdata_<user> to the sandbox identity, even
     // when a build rebinds TMP to its working tree. Never copy option values
     // from the parent into a thread or override an existing JVM policy.
@@ -495,7 +549,6 @@ export class WorkerTransport {
       // Never synthesize mcp_servers.swarm_direct when absent from config.toml (Codex rejects empty transport).
       overrides["mcp_servers.swarm.enabled"] = false;
     }
-    if (process.platform === "win32") overrides["windows.sandbox"] = "unelevated";
     for (const name of Object.keys(base.mcp_servers ?? {})) {
       if (
         name === "swarm" ||
@@ -598,7 +651,8 @@ export class WorkerTransport {
     sandboxMode: SandboxMode,
     workspacePath: string,
     ownedPaths: readonly string[],
-    checkedRoots?: () => string[]
+    checkedRoots?: () => string[],
+    runtimeRoots?: string[]
   ): Promise<void> {
     if (sandboxMode === "danger-full-access") return;
     if (sandboxMode === "read-only") {
@@ -632,6 +686,15 @@ export class WorkerTransport {
     // while WorkspaceOps.auditTurn enforces exact file-level owned_paths patterns.
     const writableRoots = checkedRoots?.() ?? deriveOwnedWritableRoots(trimmedWorkspace, ownedPaths)
       ?? [canonicalizePath(trimmedWorkspace)];
+    // writableRoots alone adds to the default cwd. A narrow lease must also
+    // replace the thread's runtime workspace roots before the first turn.
+    if (checkedRoots && !writableRoots.includes(trimmedWorkspace) &&
+        (!Array.isArray(runtimeRoots) || runtimeRoots.length !== writableRoots.length ||
+         !writableRoots.every(root => runtimeRoots.some(p => typeof p === "string" &&
+           path.isAbsolute(p) && path.relative(root, p) === "")))) {
+      throw new OwnedDirectoryError(trimmedWorkspace,
+        "Codex did not confirm the requested runtimeWorkspaceRoots. Update the host before retrying.");
+    }
 
     await this.appServer.request("thread/settings/update", {
       threadId,
@@ -702,6 +765,7 @@ export class WorkerTransport {
     overrides?: { model?: string; modelProvider?: string | null }
   ): Promise<void> {
     if (!member.threadId) return;
+    if (member.sandboxMode !== "danger-full-access") await this.prepareWindowsSandbox();
     const checkedRoots = await prepareOwnedDirectories(member.sandboxMode, member.workspacePath, member.ownedPaths);
     const devInstructions = buildWorkerDeveloperInstructions();
     const model = overrides?.model ?? member.model;
@@ -712,7 +776,7 @@ export class WorkerTransport {
       this.memberMcpAllowlists.get(memberAllowlistKey(swarm.swarmId, member.instanceId));
     const restrictInheritedCapabilities = memberAllowlist !== undefined;
 
-    const result = await this.appServer.request<HostSettings>("thread/resume", {
+    const result = await this.appServer.request<HostSettings & { runtimeWorkspaceRoots?: string[] }>("thread/resume", {
       threadId: member.threadId,
       cwd: member.workspacePath,
       model,
@@ -722,6 +786,7 @@ export class WorkerTransport {
       developerInstructions: devInstructions,
       serviceTier: member.serviceTier ?? undefined,
       config: await this.workerConfig(member, memberAllowlist, restrictInheritedCapabilities),
+      ...(checkedRoots ? { runtimeWorkspaceRoots: checkedRoots() } : {}),
       excludeTurns: true
     });
     this.receipts.delete(memberAllowlistKey(member.swarmId, member.instanceId));
@@ -731,7 +796,8 @@ export class WorkerTransport {
       member.sandboxMode,
       member.workspacePath,
       member.ownedPaths,
-      checkedRoots
+      checkedRoots,
+      result.runtimeWorkspaceRoots
     );
     this.record(member, receipt);
   }
@@ -896,6 +962,7 @@ export class WorkerTransport {
     mcpAllowlist?: string[];
     codexHome?: string;
   }): Promise<{ threadId: string }> {
+    if (params.sandbox !== "danger-full-access") await this.prepareWindowsSandbox();
     const checkedRoots = await prepareOwnedDirectories(params.sandbox, params.cwd, params.member.ownedPaths);
     const restrictInheritedCapabilities = params.mcpAllowlist !== undefined;
     const normalizedAllowlist = normalizeMcpAllowlist(params.mcpAllowlist);
@@ -963,13 +1030,15 @@ export class WorkerTransport {
 
     const forkFromSource = (threadId: string) =>
       this.appServer.request<HostSettings & {
+        runtimeWorkspaceRoots?: string[];
         thread: { id: string; attachedToThreadId: string | null };
       }>("thread/fork", {
         threadId,
         lastTurnId,
         excludeTurns: true,
         attachToSource: true,
-        ...commonOverrides
+        ...commonOverrides,
+        ...(checkedRoots ? { runtimeWorkspaceRoots: checkedRoots() } : {})
       });
 
     let forkResult: Awaited<ReturnType<typeof forkFromSource>>;
@@ -1019,7 +1088,8 @@ export class WorkerTransport {
           );
         }
       }
-      await this.applyOwnedPathsSandbox(thread.id, params.sandbox, params.cwd, params.member.ownedPaths, checkedRoots);
+      await this.applyOwnedPathsSandbox(thread.id, params.sandbox, params.cwd, params.member.ownedPaths,
+        checkedRoots, forkResult.runtimeWorkspaceRoots);
       this.record(params.member, receipt);
       return { threadId: thread.id };
     } catch (error) {

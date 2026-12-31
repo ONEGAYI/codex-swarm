@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.10.1`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.11.0`).
 
 ---
 
@@ -48,6 +48,7 @@ src/
 │   ├── turn-driver.ts              # Turn execution, streaming deltas/diffs, compaction/quota handling
 │   ├── wakeup-scheduler.ts         # Micro-batched debounced mention wakeups & coordinator wait notifications
 │   ├── windows-directory-access.ts # Windows-only read-only check for READ_CONTROL and WRITE_DAC
+│   ├── windows-sandbox.ts          # Local Windows worker backend selection and managed MXC startup probe
 │   ├── worker-transport.ts         # Codex thread/fork/resume config, sandbox policy, & Adversarial Verifier prompt
 │   ├── workspace-manager.ts        # integration checkout binding, inherit leases, share worktrees + dependency junctions, branch clones, batch merge
 │   └── workspace-ops.ts            # Per-turn fileChange & diff auditing against owned_paths leases
@@ -123,6 +124,10 @@ With `track: true`, the panel submits the batch once via `swarm_cleanup` and rea
 ---
 
 ## 5. Workspace Modes & Enforcement
+
+On Windows, Swarm sets `windows.sandbox=mxc` on its private stdio App Server as well as sandboxed worker forks and resumes. A thread override alone may not supersede a legacy process default. The global config and the user's coordinator process stay unchanged. Dispatch checks `config/read` and runs a read-only CLI probe using the same binary and managed requirements. Successful probes are shared until the connection resets; failures are retryable and never authorize a legacy backend. Explicit host mode and external servers delegate backend selection to the host. The worker's reported request is not runtime attestation.
+
+For Windows directory leases, `thread/fork` and `thread/resume` carry `runtimeWorkspaceRoots`. The transport verifies the returned roots before applying `sandboxPolicy.writableRoots`: the latter alone may leave the checkout root writable. A lease requiring root-level access still relies on the post-turn audit for exact filenames.
 
 The coordinator's `bind` action keeps `swarms.cwd` as the original chat directory. Before automatic creation it records the project, target, branch and commit in `pending_binding_json`. A retry verifies that exact Git registration instead of replacing files. One SQLite transaction publishes `repo_root` (the integration directory), `binding_json` and the coordinator's path and branch, then clears the intent. Old and unbound teams retain their original routing.
 

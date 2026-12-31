@@ -19,11 +19,35 @@
 | 绑定后切换了分支或移走了工作树 | `add` 和 `merge` 会拒绝继续。先保护当前改动、恢复原路径和分支，再重复同一条 `bind` 核验。重复调用不会新建第二棵树。 |
 | 建树后绑定中断 | 重试原 `bind`，系统核对仓库、目录、分支和初始提交，保留现有文件。清理成员时仍从原仓库核对 Git 锁，查不到登记就保留工作树。 |
 
+## Windows 成员默认使用 MXC
+
+从 0.11.0 起，本机通过 stdio 启动的 Swarm 在新建和恢复受限成员时默认请求 [MXC 原生进程隔离](https://developers.openai.com/codex/windows/)。成员不必借用另一 Windows 账号生成文件。Swarm 不改全局 Codex 配置、现有文件权限或成员的 `read-only`、`workspace-write` 分工。已经运行的回合不会中途切换。
+
+**检查启动结果**：看 `added[].windows_sandbox_request`，或在当前连接的 `status.members[]` 查看。值为 `mxc` 表示请求 MXC，`host` 表示沿用宿主策略。该字段记录请求，不代表已验证每一条命令。未在本连接启动或恢复的历史成员可能没有该字段。
+
+**启动受阻**：Swarm 同时在自己的 App Server 进程和成员线程指定 MXC，避免旧的进程默认值覆盖线程选择。首次派工前先核对宿主回读，再用同一个 Codex 程序执行一次只读启动检查，成功后在当前连接复用。返回 `windows_sandbox_preflight` 时，核对 Windows、Codex 和管理员策略后重试。不会自动改用较弱的沙箱。可在 PowerShell 单独验证：
+
+```powershell
+codex.exe -c windows.sandbox=mxc sandbox --include-managed-config --permission-profile :read-only -- cmd.exe /d /c echo SWARM_MXC_READY
+```
+
+需要沿用原宿主策略时，由用户为 **Swarm 服务进程** 设置环境变量 `CODEX_SWARM_WINDOWS_SANDBOX=host` 后重启服务。远程或外部注入的 App Server 由相应宿主选择实现，不用本机探针代替。宿主模式可能仍使用独立账号，交接检查继续生效。
+
+MXC 本身不需要管理员批准的沙箱安装。旧的 `elevated` 后端可能触发 Windows UAC 并更新计算机上的沙箱账号。不要用新的临时 `CODEX_HOME` 运行旧后端做对照；测试宿主回读不符的情况应使用模拟响应。
+
+**开发服务**：在同一条前台命令里启动服务、等待就绪、运行测试并退出。不要依赖命令结束后子进程继续常驻。长期服务由用户另行管理。
+
+**Java**：若 PATH 首项是 Oracle `javapath` 且 `java -version` 卡住，确认项目所需 JDK 后直接调用其可执行文件，例如 `& "$env:JAVA_HOME\bin\java.exe" -version`。Swarm 不改变系统 PATH 或选择其他 JDK。
+
+可在独立工作树构建后运行 `node scripts/check-worker-settings.mjs (Get-Command codex.exe).Source --mxc`。需要 Python 3.13+ 和本地 GPT-6.3 Astra 模型目录。脚本使用临时仓库、临时配置和本机回环响应，不调用在线模型。它验证创建、唤醒、恢复、越界写入拦截、只读模式、宿主能否读取并删除同卷移动的产物，以及开发服务的生命周期。
+
 ## Windows：让宿主先准备 Worker 写入目录
 
 在 `workspace-write` 下，给成员指定明确的仓库相对路径，例如 `owned_paths: ["scratch/pilot/**"]`。派生或恢复线程前，Swarm 宿主会先创建缺少的目录，再通过系统 Windows PowerShell 检查能否按 Codex 沙箱的要求打开目录（`READ_CONTROL | WRITE_DAC`）。检查只打开并关闭句柄，不修改权限。指定单个文件时只预建其父目录，不会把文件名或通配符前缀建成目录。只读成员不触发预建。
 
 预检还会单独检查目标目录能否创建文件（`FILE_ADD_FILE`）。即使同一成员还负责仓库根目录的文件，检查也覆盖明确指定的子目录。若某些目录拒绝访问，错误详情会列出每个路径、操作和 Windows 错误码。
+
+若只分配了子目录，Swarm 同时指定线程的 `runtimeWorkspaceRoots` 和沙箱的 `writableRoots`。宿主若未回传指定的工作区根目录，或返回了更大的范围，成员不会开始写入。此时请核对 Codex 版本和目录，不要放大租约。
 
 写成 `pilot/` 也能明确指定目录，线程恢复后仍按目录处理；`src/report-*.md` 的写入根是 `src`，不会创建名为 `report-` 的目录。要写 `scripts/stats/test_stats.py`，请明确分配 `scripts/stats/**`；`scripts/stats*` 仅匹配同层名称。根目录文件和根级通配符仍需使用工作区根作为沙箱写入范围，具体文件由轮后审计核对。不要填写绝对路径、UNC 路径或 `..`。
 

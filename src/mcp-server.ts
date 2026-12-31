@@ -14,6 +14,7 @@ import { LifecycleManager } from "./engine/lifecycle-manager.js";
 import { MentionRouter } from "./engine/mention-router.js";
 import { workerCaller } from "./engine/worker-transport.js";
 import { WorkspaceManager } from "./engine/workspace-manager.js";
+import { workerSandbox } from "./engine/windows-sandbox.js";
 import { StorageLibraries } from "./engine/storage-libraries.js";
 import { storageTools, storageCall } from "./mcp/storage.js";
 import { LEASE, Sessions } from "./mcp/sessions.js";
@@ -112,6 +113,8 @@ export async function startSwarmMcpServer(
   const paths = getSwarmPaths(swarmHome);
   const cwd = canonicalizePath(options.cwd ?? process.cwd());
   const repoRoot = canonicalizePath(options.repoRoot ?? DEFAULT_REPO_ROOT);
+  const externalHost = Boolean(options.appServerClient || options.serverUrl || env.CODEX_APP_SERVER_URL?.trim());
+  const windowsSandbox = workerSandbox(env, repoRoot, externalHost, options.codexBin);
   const bridgeSessionId = options.bridgeSessionId ?? randomUUID();
   const codexThreadId = (options.codexThreadId ?? env.CODEX_THREAD_ID)?.trim() || null;
   const sessions = new Sessions({role:"coordinator", bridgeSessionId, codexThreadId, cwd});
@@ -131,6 +134,9 @@ export async function startSwarmMcpServer(
     new AppServerClient({
       codexBin: options.codexBin,
       serverUrl: options.serverUrl,
+      // Set the isolated Swarm process default as well as the worker overrides:
+      // a legacy default can otherwise win when the host launches a command.
+      args: windowsSandbox.mode === "mxc" ? ["-c", "windows.sandbox=mxc", "app-server", "--listen", "stdio://"] : undefined,
       env,
       cwd: repoRoot
     });
@@ -144,7 +150,7 @@ export async function startSwarmMcpServer(
   const sockets = new Set<Socket>();
   const activeSessionSwarms = new Set<string>();
   // Never redirect a remote or injected host's deletions to the local profile.
-  const localCleanupHost = options.appServerClient || options.serverUrl || env.CODEX_APP_SERVER_URL
+  const localCleanupHost = externalHost
     ? undefined
     : () => new AppServerClient({ codexBin: options.codexBin, env, cwd: repoRoot, autoReconnect: false });
   const storage = new StorageLibraries(
@@ -160,6 +166,7 @@ export async function startSwarmMcpServer(
     auth,
     router,
     workspaces,
+    windowsSandbox,
     getDaemonBaseUrl: () => baseUrl,
     onSwarmActivated: (swarmId) => {
       monitor.start();

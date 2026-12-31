@@ -140,8 +140,9 @@ class MockAppServer implements IAppServerClient {
       this.threadSeq += 1;
       const id = `worker-thread-${this.threadSeq}`;
       this.forkConfig.set(id, p.config as Record<string, unknown>);
-      return { thread: { id, attachedToThreadId: p.threadId } } as TResponse;
+      return { thread: { id, attachedToThreadId: p.threadId }, runtimeWorkspaceRoots: p.runtimeWorkspaceRoots } as TResponse;
     }
+    if (method === "thread/resume") return { runtimeWorkspaceRoots: p.runtimeWorkspaceRoots } as TResponse;
 
     if (method === "thread/inject_items") {
       if (p.threadId !== "worker-template" && this.failInjectItemsError) {
