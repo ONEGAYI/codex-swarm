@@ -27,7 +27,9 @@ ${source}
 
 // A queue per operation keeps a long removal walk out of the startup path.
 // Only the reader is reused: every request opens fresh handles on its own paths.
-export function createAccessProbe(operation: "D" | "R", timeoutMs: number) {
+export function createAccessProbe<T>(
+  operation: "D" | "R", timeoutMs: number, decode: (payload: string, count: number) => T
+) {
   let reader: ReturnType<typeof open> | undefined;
   let queue = Promise.resolve();
   let idle: NodeJS.Timeout | undefined;
@@ -41,7 +43,7 @@ export function createAccessProbe(operation: "D" | "R", timeoutMs: number) {
     });
     const lines = createInterface({ input: child.stdout });
     const state = {
-      backend, child, answers: lines[Symbol.asyncIterator](), ready: false, closed: false, error: "",
+      backend, child, answers: lines[Symbol.asyncIterator](), ready: false, closed: false, error: "", seq: 0,
       close(error?: NodeJS.ErrnoException) {
         if (state.closed) return;
         state.closed = true;
@@ -57,7 +59,7 @@ export function createAccessProbe(operation: "D" | "R", timeoutMs: number) {
     return state;
   }
 
-  async function request(current: ReturnType<typeof open>, roots: string[]): Promise<string> {
+  async function request(current: ReturnType<typeof open>, roots: string[]): Promise<T> {
     clearTimeout(idle);
     const start = performance.now();
     const timer = setTimeout(() => {
@@ -74,10 +76,15 @@ export function createAccessProbe(operation: "D" | "R", timeoutMs: number) {
       }
       // Paths are always data, never command-line fragments or PowerShell source.
       const encoded = roots.map(root => Buffer.from(path.toNamespacedPath(root)).toString("base64"));
-      current.child.stdin.write(operation + ":" + encoded.join("|") + "\n");
+      const tag = ++current.seq + ":";
+      current.child.stdin.write(operation + ":" + tag + encoded.join("|") + "\n");
       const { value } = await current.answers.next();
-      if (current.closed || typeof value !== "string" || !value) throw Error("Missing Windows access response");
-      return value;
+      if (current.closed || typeof value !== "string" || !value.startsWith(tag)) {
+        throw Error("Missing or mismatched Windows access response");
+      }
+      // Validate inside the queue. A corrupt protocol invalidates the reader,
+      // whereas a valid denial only affects the corresponding caller.
+      return decode(value.slice(tag.length), roots.length);
     } catch (error) {
       current.close();
       throw Object.assign(error instanceof Error ? error : Error(String(error)), {

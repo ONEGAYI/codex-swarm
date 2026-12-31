@@ -13,7 +13,9 @@ export class RemovalBlocked extends SwarmError {
   }
 }
 
-const checkRemoval = createAccessProbe("R", 30_000);
+const checkRemoval = createAccessProbe("R", 30_000, value =>
+  value === "OK" ? [] : value.split("|").map(decodeIssue)
+);
 
 function decodeIssue(value: string): RemovalIssue {
   const match = /^(\d+):([A-Za-z0-9+/=]+)$/.exec(value);
@@ -32,8 +34,8 @@ function decodeIssue(value: string): RemovalIssue {
 export async function assertRemovable(root: string) {
   if (process.platform !== "win32") return;
   try {
-    const value = await checkRemoval([root]);
-    if (value !== "OK") throw new RemovalBlocked(value.split("|").map(decodeIssue));
+    const issues = await checkRemoval([root]);
+    if (issues.length) throw new RemovalBlocked(issues);
   } catch (error) {
     if (error instanceof RemovalBlocked) throw error;
     throw new RemovalBlocked([{ path: root, reason: "无法完成 Windows 删除预检",

@@ -57,16 +57,20 @@ public static class SwarmAccess {
     Console.WriteLine("READY");
     string line;
     while ((line = Console.ReadLine()) != null) {
+      int end = line.IndexOf(':', 2);
+      if (end < 3) throw new InvalidDataException("Missing access request id");
+      string tag = line.Substring(2, end - 1);
+      string payload = line.Substring(end + 1);
       if (line.StartsWith("R:")) {
-        Console.WriteLine(Removal(Decode(line.Substring(2))));
+        Console.WriteLine(tag + Removal(Decode(payload)));
       } else if (line.StartsWith("D:")) {
         var codes = new List<int>();
-        foreach (var encoded in line.Substring(2).Split('|')) {
+        foreach (var encoded in payload.Split('|')) {
           var path = Decode(encoded);
           codes.Add(OpenError(path, 0x60000)); // READ_CONTROL | WRITE_DAC
           codes.Add(OpenError(path, 0x00002)); // FILE_ADD_FILE
         }
-        Console.WriteLine(String.Join(" ", codes));
+        Console.WriteLine(tag + String.Join(" ", codes));
       } else {
         throw new InvalidDataException("Invalid access request");
       }

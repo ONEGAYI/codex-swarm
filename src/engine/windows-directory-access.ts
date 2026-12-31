@@ -1,14 +1,10 @@
 import { createAccessProbe } from "./windows-access.js";
 
-const checkDirectories = createAccessProbe("D", 15_000);
-
-export async function probeDirectoryAccess(roots: string[]) {
-  if (roots.length === 0) return [];
-  const stdout = await checkDirectories(roots);
+const checkDirectories = createAccessProbe("D", 15_000, (stdout, count) => {
   const codes = stdout.trim().split(/\s+/);
   const checks = ["WRITE_DAC", "FILE_ADD_FILE"] as const;
-  if (codes.length !== roots.length * checks.length || codes.some((code) => !/^\d+$/.test(code))) {
-    throw Object.assign(Error("Invalid Windows access response"), { code: "EPROTO", phase: "reply" });
+  if (codes.length !== count * checks.length || codes.some((code) => !/^\d+$/.test(code))) {
+    throw Error("Invalid Windows access response");
   }
   return codes.flatMap((code, i) =>
     Number(code)
@@ -21,4 +17,8 @@ export async function probeDirectoryAccess(roots: string[]) {
         ]
       : []
   );
+});
+
+export async function probeDirectoryAccess(roots: string[]) {
+  return roots.length ? checkDirectories(roots) : [];
 }
