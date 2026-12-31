@@ -1,6 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { SwarmRecord, WorkspaceBinding } from "./contracts.js";
 import { SwarmError } from "./errors.js";
+
+export function boundGitRoot(binding: WorkspaceBinding): string | null {
+  return binding.kind === "directory" ? null : binding.checkout_path ?? binding.workspace_path;
+}
+
+export function activeWorkspace(team: SwarmRecord): string {
+  return team.binding?.workspace_path ?? team.repoRoot ?? team.cwd;
+}
 
 export const ALLOWED_FRAME_EXTENSIONS = new Set([
   ".png",

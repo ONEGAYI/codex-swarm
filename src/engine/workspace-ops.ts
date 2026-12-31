@@ -96,7 +96,8 @@ export class WorkspaceOps {
     if (!this.workspaces.listDirtyFiles) {
       return;
     }
-    const workspaceRoot = swarm.repoRoot ?? swarm.cwd;
+    // Match the inherited member's cwd, including an unbound chat inside a repo.
+    const workspaceRoot = swarm.binding?.workspace_path ?? swarm.cwd;
     const dirtyFiles = await this.workspaces
       .listDirtyFiles(workspaceRoot);
     const existing = this.swarmBaselineDirtyFiles.get(swarm.swarmId) ?? new Set<string>();
@@ -130,7 +131,7 @@ export class WorkspaceOps {
   ): void {
     const member = this.store.getMemberByInstanceId(swarmId, workerId);
     const swarm = this.store.getSwarm(swarmId);
-    const resolvedRoot = root ?? member?.workspacePath ?? swarm?.repoRoot ?? swarm?.cwd ?? "";
+    const resolvedRoot = root ?? member?.workspacePath ?? swarm?.binding?.workspace_path ?? swarm?.cwd ?? "";
     const normalized = paths
       .map((file) =>
         resolvedRoot ? toRepoRelativePosixPath(file, resolvedRoot) : normalizeRepoRelativePath(file)

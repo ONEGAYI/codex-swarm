@@ -34,11 +34,13 @@ import type {
   SwarmStatusOutput,
   SwarmTitleOutput,
   SwarmToolInput,
-  WorkspaceMode
+  WorkspaceMode,
+  WorkspaceSelection
 } from "../shared/contracts.js";
 import type { ThreadSourceKind } from "../protocol/types.js";
 import { SwarmError, isSwarmError } from "../shared/errors.js";
 import {
+  boundGitRoot,
   canonicalizePath,
   findOverlappingOwnedPaths,
   normalizeOwnedPattern
@@ -442,23 +444,25 @@ export class RosterManager {
     return this.buildSwarmStatusOutput(resolved.swarm, false);
   }
 
-  private async resolveBinding(swarm: SwarmRecord, repoPath: string, worktreePath?: string) {
+  private async resolveBinding(swarm: SwarmRecord, input: WorkspaceSelection) {
     const { workspaces } = this.deps;
     if (!workspaces.resolveBinding) {
       throw new SwarmError("PERMISSION_DENIED", "This workspace provider does not support binding.");
     }
-    return workspaces.resolveBinding(swarm, repoPath, worktreePath);
+    return workspaces.resolveBinding(swarm, input);
   }
 
-  private async verifyBinding(swarm: SwarmRecord): Promise<void> {
+  public async verifyBinding(swarm: SwarmRecord): Promise<void> {
     if (swarm.pendingBinding) throw new SwarmError("PERMISSION_DENIED", "Finish the pending bind before dispatch.", { ...swarm.pendingBinding });
     const binding = swarm.binding;
     if (!binding) return;
     const coordinator = this.deps.store.getMemberByInstanceId(swarm.swarmId, COORDINATOR_INSTANCE_ID);
-    if (swarm.repoRoot !== binding.workspace_path || coordinator?.workspacePath !== binding.workspace_path) {
-      throw new SwarmError("PERMISSION_DENIED", "The coordinator and Git integration paths disagree.");
+    if (swarm.repoRoot !== boundGitRoot(binding) || coordinator?.workspacePath !== binding.workspace_path) {
+      throw new SwarmError("PERMISSION_DENIED", "The coordinator and bound workspace paths disagree.");
     }
-    await this.resolveBinding(swarm, binding.repo_path, binding.workspace_path);
+    await this.resolveBinding(swarm, binding.kind === "directory" || binding.checkout_path
+      ? { workspace_path: binding.workspace_path }
+      : { repo_path: binding.repo_path, worktree_path: binding.workspace_path });
   }
 
   public async handleBind(caller: CallerContext, input: SwarmToolInput): Promise<SwarmBindOutput> {
@@ -466,8 +470,6 @@ export class RosterManager {
     if (caller.role !== "coordinator" || (caller.codexThreadId && store.isStorageChild(caller.codexThreadId))) {
       throw new SwarmError("PERMISSION_DENIED", "Only the coordinator can bind an integration workspace.");
     }
-    const repoPath = input.repo_path?.trim();
-    if (!repoPath) throw new SwarmError("INVALID_NAME", "bind requires repo_path.");
     const requested = input.resume_swarm_id;
     const team = store.findCoordinatorSwarm(caller, !!requested);
     if (!team || (caller.swarmId && caller.swarmId !== team.swarmId) || (requested && team.swarmId !== requested)) {
@@ -481,7 +483,7 @@ export class RosterManager {
       }
       const resume = requested && !swarm.binding ? caller : undefined;
       if (!swarm.binding) store.assertCanBind(swarmId, resume);
-      const binding = await this.resolveBinding(swarm, repoPath, input.worktree_path);
+      const binding = await this.resolveBinding(swarm, input);
       if (!swarm.binding) {
         const coordinator = store.bindWorkspace(swarmId, binding, resume);
         this.deps.workspaceOps.resetBaseline(swarmId);
@@ -810,6 +812,11 @@ export class RosterManager {
         }
         const nextGen = existingRows.reduce((acc, m) => Math.max(acc, m.generation), 0) + 1;
         const workspaceMode: WorkspaceMode = item.workspaceMode ?? input.workspace ?? "inherit";
+        if (workspaceMode !== "inherit" && (swarm.binding?.kind === "directory" || swarm.binding?.checkout_path)) {
+          throw new SwarmError("PERMISSION_DENIED",
+            "This directory binding supports inherit only. Bind a Git checkout root in a new team for share or branch.",
+            { workspace_path: swarm.binding.workspace_path, mode: workspaceMode });
+        }
         const ownedPaths = (item.ownedPaths ?? input.owned_paths ?? []).map(normalizeOwnedPattern).filter(Boolean);
         if (workspaceMode === "inherit" && ownedPaths.length > 0) {
           const conflicts = findOverlappingOwnedPaths(ownedPaths, pendingLeases);
@@ -1244,6 +1251,7 @@ export class RosterManager {
 
         if (member.threadId) {
           if (member.runState === "stopped" && member.role === "worker") {
+            if (swarm.binding?.workspace_path === member.workspacePath) await this.verifyBinding(swarm);
             await this.deps.workerTransport.resume(swarm, configured);
           } else {
             await this.deps.workerTransport.updateModelInPlace(configured);

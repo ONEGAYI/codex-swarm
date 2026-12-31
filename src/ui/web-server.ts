@@ -269,7 +269,7 @@ function createReadOnlyStoreOrchestrator(
         throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarmId}" does not exist.`, { swarmId });
       }
       const roots = new Set<string>([canonicalizePath(swarm.cwd)]);
-      if (swarm.repoRoot) roots.add(canonicalizePath(swarm.repoRoot));
+      if (swarm.repoRoot && !swarm.binding) roots.add(canonicalizePath(swarm.repoRoot));
       if (swarmHome) {
         const paths = getSwarmPaths(swarmHome);
         roots.add(path.join(paths.worktreesDir, swarmId));

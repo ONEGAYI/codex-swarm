@@ -22,6 +22,8 @@ const models = JSON.parse(catalogText).models.filter(m => m.slug === model);
 assert.equal(models.length, 1, "Requires a local GPT-6.3 Astra model catalog");
 const java = process.argv.includes("--java");
 const mxc = process.argv.includes("--mxc");
+const bind = process.argv.includes("--bind");
+assert.ok(!bind || mxc, "--bind requires --mxc");
 assert.ok(!(java && mxc), "Run --java and --mxc separately");
 const home = fs.realpathSync.native(fs.mkdtempSync(path.join(process.env.CODEX_SWARM_TEST_ROOT || os.tmpdir(), "swarm-settings-")));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -31,6 +33,8 @@ env.CODEX_HOME = home;
 if (java && process.env.JAVA_HOME) env.JAVA_HOME = process.env.JAVA_HOME;
 const isolated = java || mxc;
 const cwd = isolated ? path.join(home, "repo") : home;
+// Put CODEX_SWARM_TEST_ROOT on another volume to exercise a cross-drive bind.
+const chat = bind ? fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "swarm-chat-"))) : cwd;
 const javaProbe = [
   'if ($env:JAVA_TOOL_OPTIONS -ne "-XX:+PerfDisableSharedMem") { throw "Missing worker JVM setting" }',
   'if ($env:SWARM_TEST_SENTINEL -ne "keep") { throw "Lost existing shell settings" }',
@@ -92,6 +96,7 @@ let server;
 try {
   if (isolated) {
     assert.equal(process.platform, "win32", "--java and --mxc check Windows worker processes");
+    if (bind) execFileSync("git", ["init", "-q", chat], {env, windowsHide: true});
     fs.mkdirSync(cwd);
     const git = (...args) => execFileSync("git", args, { cwd, env, windowsHide: true });
     git("init", "-q");
@@ -121,7 +126,7 @@ try {
     'stream_max_retries = 0'
   ].join("\n"));
   server = await startSwarmMcpServer({
-    cwd, repoRoot: cwd, swarmHome: path.join(home, "swarm"),
+    cwd: chat, repoRoot: cwd, swarmHome: path.join(home, "swarm"),
     env, codexBin: process.argv[2] || "codex", enableWebUi: false,
     stdin: new PassThrough(), stdout: new PassThrough()
   });
@@ -132,24 +137,34 @@ try {
     console.log("PASS: private app-server explicitly uses MXC before thread startup");
   }
   const { thread } = await host.request("thread/start", {
-    cwd, model, approvalPolicy: "never", sandbox: "read-only", serviceTier: "priority",
+    cwd: chat, model, approvalPolicy: "never", sandbox: "read-only", serviceTier: "priority",
     config: { model_reasoning_effort: "ultra" }
   });
   await host.request("thread/inject_items", {threadId:thread.id,items:[
     {type:"message",role:"developer",content:[{type:"input_text",text:"Offline settings check."}]}
   ]});
-  const caller = { role: "coordinator", cwd, codexThreadId: thread.id, bridgeSessionId: "offline" };
+  const caller = { role: "coordinator", cwd: chat, codexThreadId: thread.id, bridgeSessionId: "offline" };
   const swarm = args => lifecycle.handleSwarmTool(caller, args);
   const catalog = (await swarm({ action: "models" })).models.find(m => m.id === model);
   assert.ok(catalog.supported_efforts.includes("persistent"));
   assert.ok(catalog.speeds.some(s => s.speed === "fast" && s.service_tier === "priority"));
   console.log("Catalog", catalog.supported_efforts, catalog.speeds);
+  let bound;
+  if (bind) {
+    await swarm({ action: "title", title: "External integration", model });
+    bound = await swarm({ action: "bind", workspace_path: cwd });
+    assert.equal(bound.repo_path, cwd);
+    assert.notEqual(bound.workspace_path, cwd);
+    assert.equal((await swarm({action:"status"})).members[0].workspace_path, bound.workspace_path);
+    console.log("PASS: bound", chat, "to", bound.workspace_path, "from", cwd);
+  }
   const selected = await swarm({
     action: "add", name: "pilot", brief: "Offline verification.",
-    ...(isolated ? {workspace:"share", sandbox:"workspace-write"} : {sandbox:"read-only"}),
+    ...(isolated ? {workspace:bind ? "inherit" : "share", sandbox:"workspace-write"} : {sandbox:"read-only"}),
     ...(mxc ? {owned_paths:[".evidence/**"]} : {})
   });
   const pilot = selected.added[0];
+  if (bind) assert.equal(pilot.workspace_path, bound.workspace_path);
   const verifyMxc = (request, step) => {
     const output = JSON.stringify(request.outputs.at(-1));
     assert.ok(output?.includes("MXC_PROBE_OK"), output?.slice(-1200) ?? "Missing MXC shell result");
@@ -175,6 +190,7 @@ try {
     assert.equal(result.speed, speed);
     assert.equal(result.settings.status, "verified");
     const read = await host.request("thread/read", {threadId:pilot.thread_id, includeTurns:false});
+    if (bind) assert.equal(fs.realpathSync.native(read.thread.cwd), bound.workspace_path);
     assert.ok(read.thread.attachedToThreadId);
     assert.equal(read.thread.reasoningEffort, effort);
   };
@@ -242,13 +258,19 @@ try {
     assert.ok(output?.includes("MXC_READ_ONLY_OK"), output?.slice(-1200) ?? "Missing read-only result");
     result.finish();
     await until(() => store.getMemberByInstanceId(review.swarm_id, review.added[0].instance_id).runState === "waiting", "review");
-    assert.ok(!fs.existsSync(path.join(cwd, "outside-lease.txt")));
+    assert.ok(!fs.existsSync(path.join(review.added[0].workspace_path, "outside-lease.txt")));
     if (Date.now() < serviceCheckedAt + 2500) await delay(serviceCheckedAt + 2500 - Date.now());
     assert.ok(!fs.existsSync(path.join(pilot.workspace_path, ".evidence", "survived.txt")));
     console.log("PASS: read-only worker, foreground loopback service, no detached server after command exit");
   }
   assert.equal(requests.length, next);
-  if (isolated) {
+  if (bind) {
+    assert.ok(!fs.existsSync(path.join(cwd, ".evidence")));
+    assert.deepEqual(fs.readdirSync(chat), [".git"]);
+    await swarm({action:"kill", all_workers:true});
+    assert.ok(fs.existsSync(path.join(bound.workspace_path, "mxc-worker.py")));
+    console.log("PASS: only the integration directory was used and it survived worker retirement");
+  } else if (isolated) {
     const expected = path.join(home, "swarm", "worktrees", selected.swarm_id, "pilot-1");
     assert.equal(path.resolve(pilot.workspace_path), expected);
     const killed = await swarm({action:"kill", name:"pilot"});
@@ -261,5 +283,6 @@ try {
   endpoint.closeAllConnections();
   endpoint.close();
   await server?.close();
+  if (bind) fs.rmSync(chat, { recursive: true, force: true, maxRetries: 4 });
   fs.rmSync(home, { recursive: true, force: true, maxRetries: 4 });
 }

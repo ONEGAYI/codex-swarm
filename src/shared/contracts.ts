@@ -104,12 +104,29 @@ export interface SwarmPlan {
   threads?: Array<{ id: string; title: string; goal?: string; tasks: string[] }>;
 }
 
-export interface WorkspaceBinding {
+export interface GitWorkspaceBinding {
+  /** Older receipts have no discriminator. */
+  kind?: "git";
   repo_path: string;
   workspace_path: string;
+  /** Present only if a subdirectory, not the whole Git tree, was selected. */
+  checkout_path?: string;
+  directory_id?: string;
   git_branch: string;
   base_commit: string;
 }
+
+export interface DirectoryBinding {
+  kind: "directory";
+  workspace_path: string;
+  directory_id: string;
+  repo_path?: never;
+  git_branch?: never;
+  base_commit?: never;
+  checkout_path?: never;
+}
+
+export type WorkspaceBinding = GitWorkspaceBinding | DirectoryBinding;
 
 export interface SwarmRecord {
   swarmId: string;
@@ -117,7 +134,7 @@ export interface SwarmRecord {
   cwd: string;
   repoRoot: string | null;
   binding?: WorkspaceBinding;
-  pendingBinding?: WorkspaceBinding;
+  pendingBinding?: GitWorkspaceBinding;
   title: string;
   status: SwarmStatus;
   coordinatorThreadId: string | null;
@@ -270,10 +287,14 @@ export interface SwarmAddMemberSpec {
   speed?: string;
 }
 
-export interface SwarmToolInput {
-  action: SwarmAction;
+export interface WorkspaceSelection {
+  workspace_path?: string;
   repo_path?: string;
   worktree_path?: string;
+}
+
+export interface SwarmToolInput extends WorkspaceSelection {
+  action: SwarmAction;
   resume_swarm_id?: string;
   name?: string;
   names?: string[];
@@ -457,10 +478,10 @@ export interface SwarmMergeOutput {
   merged: SwarmMergedEntryView[];
 }
 
-export interface SwarmBindOutput extends WorkspaceBinding {
+export type SwarmBindOutput = WorkspaceBinding & {
   status: "bound";
   swarm_id: string;
-}
+};
 
 export type SwarmToolOutput =
   | SwarmStatusOutput
@@ -684,7 +705,7 @@ export interface IMentionRouter {
 export interface IWorkspaceManager {
   detectGitRepoRoot(cwd: string): Promise<string | null>;
   /** Resolve an existing binding without retargeting it, or prepare the first one. */
-  resolveBinding?(swarm: SwarmRecord, repoPath: string, worktreePath?: string): Promise<WorkspaceBinding>;
+  resolveBinding?(swarm: SwarmRecord, selection: WorkspaceSelection | string, worktreePath?: string): Promise<WorkspaceBinding>;
   prepareWorkspace(params: {
     swarmId: string;
     baseCwd: string;

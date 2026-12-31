@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.11.0`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.12.0`).
 
 ---
 
@@ -52,7 +52,8 @@ src/
 │   ├── windows-directory-access.ts # Per-directory WRITE_DAC and FILE_ADD_FILE results
 │   ├── windows-sandbox.ts          # Local Windows worker backend selection and managed MXC startup probe
 │   ├── worker-transport.ts         # Codex thread/fork/resume config, sandbox policy, & Adversarial Verifier prompt
-│   ├── workspace-manager.ts        # integration checkout binding, inherit leases, share worktrees + dependency junctions, branch clones, batch merge
+│   ├── workspace-binding.ts        # Project selection, integration creation and binding identity checks
+│   ├── workspace-manager.ts        # Inherit leases, share worktrees + dependency junctions, branch clones, batch merge
 │   └── workspace-ops.ts            # Per-turn fileChange & diff auditing against owned_paths leases
 ├── mcp/
 │   ├── manage.ts                   # Coordinator storage queries and management
@@ -133,7 +134,13 @@ On Windows, Swarm sets `windows.sandbox=mxc` on its private stdio App Server as 
 
 For Windows directory leases, `thread/fork` and `thread/resume` carry `runtimeWorkspaceRoots`. The transport verifies the returned roots before applying `sandboxPolicy.writableRoots`: the latter alone may leave the checkout root writable. A lease requiring root-level access still relies on the post-turn audit for exact filenames.
 
-The coordinator's `bind` action keeps `swarms.cwd` as the original chat directory. Before automatic creation it records the project, target, branch and commit in `pending_binding_json`. A retry verifies that exact Git registration instead of replacing files. One SQLite transaction publishes `repo_root` (the integration directory), `binding_json` and the coordinator's path and branch, then clears the intent. Old and unbound teams retain their original routing.
+The coordinator's `bind` keeps `swarms.cwd` as the original chat identity and relative-path base, not a containment boundary. `workspace_path` selects an existing local directory. The resolver checks Git metadata before deciding that a directory is plain. A primary checkout creates a separate integration worktree; a linked checkout must match its primary's registration and own its branch exclusively. An explicit `repo_path` requires a primary, and `worktree_path` requires a linked checkout. Neither falls back to directory mode.
+
+Before automatic creation, `pending_binding_json` pins the project, target, branch, scope and commit. A retry uses that exact location. Non-Git parent chats and compatible ignored paths keep their local `.worktrees/` location. A separate Git chat needs no ignore edits: the default integration directory is a sibling of the state directory with an `-integrations` suffix. Worker cleanup does not own either location.
+
+One SQLite transaction publishes `repo_root`, `binding_json` and the coordinator's path and branch, then clears the intent. Whole Git bindings retain their original receipt shape. A Git subdirectory records the integration root as `checkout_path` and the selected folder as `workspace_path`. Plain directories record `kind: "directory"` with a null database Git root. Both scopes pin the selected directory's filesystem identity and allow only `inherit`. Shared worker wakes and resumes recheck the binding.
+
+Storage listings show the selected folder. Shared changes are compared to a baseline relative to the inherited directory, even for an unbound chat below a repository root. After binding, relative image attachments are anchored to the sender's workspace when posted. Earlier relative references keep resolving from the original chat, so a same-named file cannot replace an older review image.
 
 An active team must retire its workers before binding. With an explicit `resume_swarm_id`, the same chat can continue its latest normally completed, unprotected read-only review. The store retires stopped reviewers without rewriting their paths and reactivates the coordinator in the binding transaction. A team with prior isolated workers cannot switch repositories.
 
