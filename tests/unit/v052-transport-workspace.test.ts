@@ -864,6 +864,18 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     expect(header).toContain("not a directory lease");
   });
 
+  it.runIf(process.platform === "win32")("explains safe publishing and failed handoff to Windows isolated workers", () => {
+    const header = (workspaceMode: "share" | "branch" | "inherit") => buildWorkerAssignmentHeader({
+      briefSeq: 1, logicalName: "builder", instanceId: "builder#1", parentName: "coordinator",
+      workspaceMode, workspacePath: repoDir, sandboxMode: "workspace-write", ownedPaths: [], channels: ["main"]
+    });
+    for (const mode of ["share", "branch"] as const) {
+      expect(header(mode)).toContain("mkstemp");
+      expect(header(mode)).toMatch(/workspace_handoff.*blocker/);
+    }
+    expect(header("inherit")).not.toContain("workspace_handoff");
+  });
+
   it("separates per-worker recordFileChange from shared-tree recordDiff, exposes getLatestDiffsForSwarm, and caps OOB alerts at 10 paths", async () => {
     const { swarm } = store.createSwarm({
       swarmId: "ops-1",
@@ -1072,7 +1084,23 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     expect((addRes as any).added[0].generation).toBe(2);
   });
 
-  it("reminds worker to inspect existing edits on quota model switch and stops lingering members on completeSwarm", async () => {
+  it("rejects a worker add queued behind a successful handoff instead of orphaning a workspace", async () => {
+    const team = await manager.handleSwarmTool(coordCaller, { action: "add", name: "dev", workspace: "share", brief: "Build" });
+    if (!("added" in team)) throw new Error("expected added");
+    let resume!: () => void;
+    const check = new Promise<void>(resolve => { resume = resolve; });
+    const preflightHandoff = vi.fn(() => check);
+    Object.assign(workspaces, { preflightHandoff });
+    const close = manager.handlePostMessage(coordCaller, { kind: "done", text: "[done] Integrated" });
+    await vi.waitFor(() => expect(preflightHandoff).toHaveBeenCalledOnce());
+    const queued = manager.handleSwarmTool(coordCaller, { action: "add", name: "late", workspace: "branch", brief: "Too late" });
+    resume();
+    await Promise.all([close, expect(queued).rejects.toMatchObject({ code: "MEMBER_NOT_FOUND" })]);
+    expect(store.getSwarm(team.swarm_id)?.status).toBe("COMPLETED");
+    expect(store.getMemberByInstanceId(team.swarm_id, "late#1")).toBeNull();
+  });
+
+  it("reminds worker to inspect existing edits on quota model switch and stops lingering members on closeout", async () => {
     const added = await manager.handleSwarmTool(coordCaller, { action: "add", name: "builder", brief: "Build" });
     if (!("added" in added)) throw new Error("expected added");
     const swarmId = added.swarm_id;
@@ -1089,8 +1117,7 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     const promptText = (resumeTurn.params as { input: Array<{ text: string }> }).input[0]!.text;
     expect(promptText).toContain("First inspect existing workspace edits and git status");
 
-    // completeSwarm via RosterManager stops coordinator and lingering working worker
-    await (manager as unknown as { roster: { completeSwarm: (id: string) => Promise<void> } }).roster.completeSwarm(swarmId);
+    await manager.handlePostMessage(coordCaller, { kind: "done", text: "[done] Integrated" });
     expect(store.getSwarm(swarmId)!.status).toBe("COMPLETED");
     expect(store.getMemberByInstanceId(swarmId, "coordinator#1")!.runState).toBe("stopped");
     expect(store.getMemberByInstanceId(swarmId, workerId)!.runState).toBe("stopped");

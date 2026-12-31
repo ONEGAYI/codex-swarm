@@ -10,6 +10,7 @@ import {
   validateLogicalMemberName
 } from "../shared/constants.js";
 import type {
+  BoardMessageRecord,
   CallerContext,
   ChannelOp,
   EffortLevel,
@@ -785,10 +786,10 @@ export class RosterManager {
     const swarmId = resolved.swarm!.swarmId;
 
     return this.withRosterLock(swarmId, async () => {
-      // A bind queued ahead of this add may have changed both the parent and Git base.
+      // A queued bind may change the Git base; a closing done may retire this team.
       const swarm = this.deps.store.getSwarm(swarmId);
-      if (!swarm) {
-        throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarmId}" does not exist.`, { swarmId });
+      if (swarm?.status !== "ACTIVE") {
+        throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarmId}" is no longer active.`, { swarmId });
       }
       await this.verifyBinding(swarm);
       this.deps.onSwarmActivated?.(swarm.swarmId);
@@ -1546,13 +1547,34 @@ export class RosterManager {
     });
   }
 
-  public async completeSwarm(swarmId: string): Promise<void> {
+  /** Keep roster changes out of the gap between checking the workspace and recording success. */
+  public async publishDone(
+    swarmId: string,
+    sender: string,
+    publish: () => BoardMessageRecord
+  ): Promise<BoardMessageRecord> {
     return this.withRosterLock(swarmId, async () => {
-      const swarm = this.deps.store.getSwarm(swarmId);
-      if (!swarm) return;
+      const { store, workspaces } = this.deps;
+      if (store.getSwarm(swarmId)?.status !== "ACTIVE") {
+        throw new SwarmError("MEMBER_NOT_FOUND", "Team is no longer active.");
+      }
+      if (sender !== COORDINATOR_INSTANCE_ID) {
+        const worker = store.getMemberByInstanceId(swarmId, sender);
+        if (worker?.phase !== "RUNNING") throw new SwarmError("MEMBER_KILLED", "Worker is no longer active.");
+        await workspaces.preflightHandoff?.(worker);
+        return publish();
+      }
 
-      this.deps.store.setSwarmStatus(swarmId, "COMPLETED");
-      const aliveMembers = this.deps.store.listMembers(swarmId, { includeKilled: false });
+      // Recheck even after a worker posted done: a later build may have left new files.
+      for (const member of store.listMembers(swarmId, { includeKilled: false })) {
+        if (member.role === "worker" && member.workspaceMode !== "inherit") {
+          await workspaces.preflightHandoff?.(member);
+        }
+      }
+      const record = publish();
+      store.clearMonitorAlertsForSwarm(swarmId);
+      store.setSwarmStatus(swarmId, "COMPLETED");
+      const aliveMembers = store.listMembers(swarmId, { includeKilled: false });
       const interruptedWorkers: MemberRecord[] = [];
 
       for (const m of aliveMembers) {
@@ -1604,6 +1626,7 @@ export class RosterManager {
       }
 
       this.deps.store.checkpoint();
+      return record;
     });
   }
 

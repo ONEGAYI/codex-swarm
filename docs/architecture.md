@@ -1,6 +1,6 @@
 # `codex-swarm` Architecture Reference
 
-This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.10.0`).
+This document describes the runtime architecture, module boundaries, persistence model, and safety invariants of `codex-swarm` (`v0.10.1`).
 
 ---
 
@@ -33,8 +33,8 @@ src/
 │   ├── mention-router.ts           # Code-block-safe @member, @#channel, and @all mention resolution
 │   ├── model-settings.ts           # Provider catalogs, parent defaults, speed selection and host readback
 │   ├── owned-directories.ts        # Windows lease directory creation, preflight and identity checks
-│   ├── removal-check.ts            # Read-only Windows delete-access and sharing checks before teardown
-│   ├── roster-manager.ts           # Worker spawn (fork/cold), batch add, model hot-swap, & cascade kill
+│   ├── removal-check.ts            # Read-only Windows delete-access checks at handoff and teardown
+│   ├── roster-manager.ts           # Batch add, model hot-swap, cascade kill and handoff under the roster lock
 │   ├── storage-archive.ts           # Manual eligibility vs. unattended archive diagnostics
 │   ├── storage-recovery.ts          # Disconnected host checks
 │   ├── storage-repair.ts            # Evidence and one-shot review for stale coordinator flags on closed teams
@@ -131,6 +131,8 @@ An active team must retire its workers before binding. With an explicit `resume_
 `add` and `merge` re-read the binding under the same lock and check Git registration and exclusive branch ownership. The branch may advance. Direct worker forks inherit the integration path; isolated checkouts start at its current `HEAD`. Coordinator merges, acceptance and rollback use this target. Worker cleanup only owns the managed worker directories and branch namespace, not the project’s integration worktree. For bound teams, registration and lock checks use the primary repository even when the integration directory has moved. If the registration cannot be verified, retain the worker checkout.
 
 On Windows, independent workers use `-XX:+PerfDisableSharedMem` at fork and resume unless the host or shell policy already configures JVM options. This avoids sandbox-owned HotSpot performance directories without modifying the global environment. A short-lived Windows PowerShell reader checks DELETE access via OPEN_EXISTING, never sets a deletion disposition, and skips reparse point traversal. Only workspace-only previews may omit blocked workspaces; full cleanup must retain the registry if any workspace is blocked. A rejected Git removal does not authorize recursive filesystem fallback.
+
+On Windows the host runs the same read-only probe on the managed checkout before a `share` or `branch` worker posts `done`, and again on each remaining isolated worker before an unaddressed coordinator `done`. The roster lock covers validation and publication. A failed `workspace_handoff` does not append a message, resolve alerts or stop threads. A queued `add` rechecks team status under that lock. An earlier handoff does not replace the removal check at deletion time.
 
 In a shared checkout, only completed per-thread file changes (including rename destinations) identify the author. Failed and declined patches are not writes. Diff and Git fallback paths outside known leases are reported once per team as unattributed changes, not worker blockers.
 

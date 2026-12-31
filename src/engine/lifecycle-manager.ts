@@ -370,27 +370,27 @@ export class LifecycleManager implements ILifecycleManager {
       }
     }
 
-    const record = this.store.appendMessage({
-      swarmId: swarm.swarmId,
-      channelName,
-      senderInstanceId: resolved.actorInstanceId,
-      senderName: resolved.actorName,
-      kind,
-      text: trimmedText,
-      artifacts: input.artifacts ?? [],
-      deliveryMode: delivery,
-      mentions: recipients.map((r) => ({ targetInstanceId: r.member.instanceId, mentionToken: r.mentionToken }))
-    });
-
-    if (caller.role === "coordinator") {
-      this.monitor?.recordCoordinatorActivity?.(swarm.swarmId);
-    }
-
-    this.store.resolveMonitorAlertsOnPost(swarm.swarmId, resolved.actorInstanceId);
-    if (caller.role === "coordinator" && kind === "done" && recipients.length === 0) {
-      this.store.clearMonitorAlertsForSwarm(swarm.swarmId);
-      await this.roster.completeSwarm(swarm.swarmId);
-    }
+    const publish = () => {
+      const record = this.store.appendMessage({
+        swarmId: swarm.swarmId,
+        channelName,
+        senderInstanceId: resolved.actorInstanceId,
+        senderName: resolved.actorName,
+        kind,
+        text: trimmedText,
+        artifacts: input.artifacts ?? [],
+        deliveryMode: delivery,
+        mentions: recipients.map((r) => ({ targetInstanceId: r.member.instanceId, mentionToken: r.mentionToken }))
+      });
+      if (caller.role === "coordinator") this.monitor?.recordCoordinatorActivity?.(swarm.swarmId);
+      this.store.resolveMonitorAlertsOnPost(swarm.swarmId, resolved.actorInstanceId);
+      return record;
+    };
+    const closing = caller.role === "coordinator" && recipients.length === 0;
+    const isolatedWorker = resolved.actorMember?.role === "worker" && resolved.actorMember.workspaceMode !== "inherit";
+    const record = kind === "done" && (closing || isolatedWorker)
+      ? await this.roster.publishDone(swarm.swarmId, resolved.actorInstanceId, publish)
+      : publish();
 
     this.emitSse({ type: "message_posted", swarmId: swarm.swarmId, message: toWebMessageView(record) });
     const postResult = await this.turnDriver.dispatchToRecipients(swarm, record, recipients, delivery);

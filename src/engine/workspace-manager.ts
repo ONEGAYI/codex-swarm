@@ -13,6 +13,7 @@ import {
 } from "../shared/constants.js";
 import type {
   IWorkspaceManager,
+  MemberRecord,
   MergeStrategy,
   SwarmRecord,
   WorkspaceBinding,
@@ -27,8 +28,9 @@ import {
   normalizeRepoRelativePath
 } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
-import { assertRemovable } from "./removal-check.js";
+import { assertRemovable, RemovalBlocked } from "./removal-check.js";
 import { parseWorktrees } from "./git-worktrees.js";
+import { ownedDir } from "./storage-workspace.js";
 
 const MAX_CMD_OUTPUT_TAIL_CHARS = 4_096;
 const CANDIDATE_DEPENDENCY_DIRS = ["node_modules", ".venv", "venv"] as const;
@@ -419,6 +421,41 @@ export class WorkspaceManager implements IWorkspaceManager {
       .sort();
 
     return { outOfBoundsFiles };
+  }
+
+  /** A worker may be able to read its own private build output while the host cannot remove it. */
+  public async preflightHandoff(member: MemberRecord): Promise<void> {
+    if (process.platform !== "win32" || member.workspaceMode === "inherit") return;
+    const context = { stage: "workspace_handoff", instance_id: member.instanceId, workspace_path: member.workspacePath };
+    const prefix = `done 未发布：宿主无法完成 ${member.instanceId} 的工作区交接检查。`;
+    try {
+      const root = ownedDir(this.paths.homeDir, member.swarmId, member);
+      if (root) await assertRemovable(root);
+    } catch (error) {
+      if (!(error instanceof RemovalBlocked)) {
+        throw new SwarmError("PERMISSION_DENIED", prefix + (error instanceof Error ? error.message : String(error)), context);
+      }
+      const issues = error.issues.map(issue => {
+        switch (issue.code) {
+          case 5:
+            return { ...issue, suggestion: "请原成员核对生成方式。非敏感产物应在目标目录独占新建临时文件，写完关闭后同目录原子替换，不从私有目录直接移出。" };
+          case 32: case 33:
+            return { ...issue, suggestion: "请原成员释放自己占用的句柄或等待构建结束后重试。" };
+          case 2: case 3:
+            return { ...issue, suggestion: "请等待写入结束后重试。" };
+          default:
+            return issue;
+        }
+      });
+      const paths = issues.map(i => `${i.reason} (${i.code}) ${i.path}`).join("；");
+      const hints = [...new Set(issues.map(i => i.suggestion))].join("");
+      throw new SwarmError(
+        "PERMISSION_DENIED",
+        prefix + paths + "。" + hints +
+          "只处理获准处置的产物，不改 ACL、不提权。解决后重发 done；无法安全处理时报告 blocker。",
+        { ...context, issues }
+      );
+    }
   }
 
   public async inspectAndArchiveBeforeKill(params: {

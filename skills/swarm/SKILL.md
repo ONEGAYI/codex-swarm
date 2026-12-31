@@ -61,6 +61,8 @@ Wait for `status:"bound"` before `add`. Compare `status.binding` and the coordin
 3. **`workspace: "branch"` (standalone clone)**: use `git clone --no-hardlinks` only when build caches or Git index ops need separate repo roots. Both isolated modes start from the integration tree's current committed `HEAD`, not uncommitted materials. Verify necessary inputs before fan-out. Commit shared inputs and verified worker changes on their respective branches only when authorized.
 4. **Read-only reviewers**: names matching `verifier`, `reviewer`, `auditor`, `scout`, `inspector`, or `attacker` (including `-2`/`_api` suffixes) default to `workspace: "inherit"` and `sandbox: "read-only"`, and automatically receive the Adversarial Verifier Protocol in their initial assignment. If build or browser commands need temp writes, pass `sandbox: "workspace-write"` (or `"danger-full-access"` in headless CLI environments where required) and instruct the worker not to edit repo source files.
 
+On Windows, moving files out of private temporary directories can preserve sandbox-only access. For non-sensitive outputs, create an exclusive temporary file in the destination directory (e.g. `tempfile.mkstemp(dir=target.parent)`), write, verify, close and atomically replace the output. Keep private materials private.
+
 ## 4. Turn-0 Startup & Balanced `3–4` Author Team Sizing
 
 1. **Check the team and target**: call `swarm{action:"status"}` first. After initialization follow section 2 before writing files or spawning authors.
@@ -140,6 +142,8 @@ Wait for `status:"bound"` before `add`. Compare `status.binding` and the coordin
 - `delivery: "interrupt"` (coordinator/parent-only): calls `turn/interrupt` and restarts with updated instructions while keeping history and workspace edits.
 
 ## 8. Batch Gated `merge` & Batch `kill`
+
+- **Windows handoff**: The host checks delete access, including ignored outputs, before each isolated worker's `done` and again on remaining isolated workers at team close. If `details.stage` is `workspace_handoff`, the post did not land. Keep the team active. Use `instance_id` and `issues` to route the fix to the original worker before teardown. Check how outputs were created (code 5) or release your own handles (32/33). Retry `done` only after verifying the fix, or post a `blocker` to the parent. Do not change ACLs, elevate, or discard work.
 
 - **Batch gated `merge{names}`**: for `share`/`branch` workers, merge together in one call (`strategy`: `merge-no-ff` / `fast-forward` / `cherry-pick` / `squash`):
   ```json

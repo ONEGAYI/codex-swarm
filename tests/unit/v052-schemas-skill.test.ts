@@ -135,6 +135,16 @@ describe("v0.5.2 tool schemas, worker tool surface, and skill/doc parity", () =>
     }
   });
 
+  it("explains workspace_handoff failures to both ends of post_message and in the guides", () => {
+    for (const tools of [MCP_TOOL_DEFINITIONS, WORKER_MCP_TOOL_DEFINITIONS]) {
+      const post = tools.find(t => t.name === "post_message")!;
+      expect(post.description).toMatch(/workspace_handoff.*done.*not posted/i);
+    }
+    for (const file of ["skills/swarm/SKILL.md", "README.md", "README.zh-CN.md", "docs/shared-host.zh-CN.md"]) {
+      expect(fs.readFileSync(path.join(REPO_ROOT, file), "utf8").includes("workspace_handoff"), file).toBe(true);
+    }
+  });
+
   it("documents read_board 16 KB pagination and contiguous cursor semantics", () => {
     const readTool = MCP_TOOL_DEFINITIONS.find((t) => t.name === "read_board")!;
     const props = readTool.inputSchema.properties as Record<string, JsonSchemaObject>;

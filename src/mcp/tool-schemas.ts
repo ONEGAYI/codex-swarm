@@ -279,7 +279,7 @@ const WORKER_SWARM_TOOL_DESCRIPTION =
 
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   defineTool("swarm", "Manage the Codex swarm roster, channels, models, and isolated Git workspaces. Actions: status, models, title, bind (coordinator only; before add, or resume a completed review with resume_swarm_id), add, model, kill, channel, merge.", swarmSchema),
-  defineTool("post_message", "Post a sequenced message to the shared swarm board. Use @<name>, @<groupPrefix>, @#<channel>, or @all to wake recipients.", postMessageInputSchema),
+  defineTool("post_message", "Post a sequenced message to the shared swarm board. Use @<name>, @<groupPrefix>, @#<channel>, or @all to wake recipients. On Windows workspace_handoff failure, done was not posted. Resolve with the original worker and retry, or report a blocker.", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
   defineTool("swarm_wait", "Coordinator async wait for new board messages after the highest seq you have read (supports wait_until='all_idle' convergence with progress heartbeats). When calling via an outer code_mode/exec wrapper, pass a long yield_time_ms (e.g. 60000) to the outer wrapper—NEVER pass yield_time_ms inside swarm_wait arguments (strict schema rejects unknown keys)—and never micro-poll with 1000ms. Workers park automatically when their turn ends and do not need swarm_wait.", swarmWaitInputSchema)
 ];
