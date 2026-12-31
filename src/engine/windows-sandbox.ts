@@ -6,10 +6,7 @@ import { SwarmError } from "../shared/errors.js";
 
 const run = promisify(execFile);
 
-export interface WindowsSandbox {
-  mode: "mxc" | "host";
-  probe?: () => Promise<void>;
-}
+export type WindowsSandbox = { mode: "host" } | { mode: "mxc"; probe: () => Promise<void> };
 
 /** A local CLI can only establish support for the local stdio host. */
 export function workerSandbox(env: NodeJS.ProcessEnv, cwd: string, external: boolean, codexBin?: string): WindowsSandbox {

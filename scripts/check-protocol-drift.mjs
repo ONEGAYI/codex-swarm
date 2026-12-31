@@ -56,8 +56,8 @@ function findCodexBinary() {
 const methods = {
   "config/read": ["ConfigReadParams", ["includeLayers"]],
   "thread/start": ["ThreadStartParams", ["cwd", "model", "modelProvider", "sandbox", "approvalPolicy", "config", "dynamicTools", "ephemeral", "historyMode", "developerInstructions"]],
-  "thread/resume": ["ThreadResumeParams", ["threadId", "config", "excludeTurns", "developerInstructions", "serviceTier"]],
-  "thread/fork": ["ThreadForkParams", ["threadId", "lastTurnId", "attachToSource", "config", "excludeTurns", "serviceTier"]],
+  "thread/resume": ["ThreadResumeParams", ["threadId", "config", "runtimeWorkspaceRoots", "excludeTurns", "developerInstructions", "serviceTier"]],
+  "thread/fork": ["ThreadForkParams", ["threadId", "lastTurnId", "attachToSource", "config", "runtimeWorkspaceRoots", "excludeTurns", "serviceTier"]],
   "thread/settings/update": ["ThreadSettingsUpdateParams", ["threadId", "model", "effort", "sandboxPolicy", "serviceTier"]],
   "thread/inject_items": ["ThreadInjectItemsParams", ["threadId", "items"]],
   "skills/list": ["SkillsListParams", ["cwds"]],
@@ -112,7 +112,7 @@ try {
   assertFields("v2/ThreadSettings", ["model", "effort", "serviceTier"]);
   assertFields("v2/TurnSettingsUpdateResponse", ["status"]);
   for (const file of ["ThreadResumeResponse", "ThreadForkResponse"])
-    assertFields("v2/" + file, ["model", "reasoningEffort", "serviceTier"]);
+    assertFields("v2/" + file, ["model", "reasoningEffort", "serviceTier", "runtimeWorkspaceRoots"]);
   console.log("Protocol drift check passed: " + Object.keys(methods).length + " requests, " + notifications.length + " notifications, and dynamic tool callback.");
 } finally {
   fs.rmSync(output, { recursive: true, force: true });

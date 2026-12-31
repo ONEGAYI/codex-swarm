@@ -692,11 +692,13 @@ export class TurnDriver {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const failed = this.deps.store.updateMemberRuntime(swarmId, instanceId, {
-        runState: "waiting",
+        // A failed recovery may have loaded a thread without a validated
+        // sandbox. Require a fresh resume on wake, even if unsubscribe failed.
+        runState: "stopped",
         activeTurnId: null,
         lastErrorCode: errorCode,
         lastErrorMessage: msg,
-        idleSinceMs: Date.now()
+        idleSinceMs: null
       });
       this.deps.emitMemberUpdated(failed);
       this.turnCompletedEmitter.emit(`done:${swarmId}:${instanceId}`);

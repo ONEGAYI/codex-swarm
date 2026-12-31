@@ -223,7 +223,8 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
       manager = new LifecycleManager({
         store, appServer, workspaces, auth: new AuthTokenService(), router: new MentionRouter(store),
         swarmHome: tmpDir, batchTurnStaggerMs: 0, getDaemonBaseUrl: () => "",
-        windowsSandbox: { mode, probe }
+        windowsSandbox: mode === "mxc" ? { mode, probe } : { mode },
+        transientRetryDelayMs: 5, wakeupDebounceMs: 5
       });
     }
 
@@ -283,6 +284,36 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
       expect(probe).not.toHaveBeenCalled();
       const fork = appServer.calls.find(c => c.method === "thread/fork")!.params as {config: Record<string,unknown>};
       expect(fork.config["windows.sandbox"]).toBeUndefined();
+    });
+
+    it("stops a transient retry after a lease mismatch and revalidates on the next wake", async () => {
+      await setup("mxc", async () => {});
+      vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([]);
+      const team = await manager.handleSwarmTool(coordCaller, {
+        action:"add", name:"dev", brief:"Build", owned_paths:["src/sub/**"]
+      });
+      if (!("added" in team)) throw Error("expected worker");
+      const member = () => store.getActiveMemberByName(team.swarm_id, "dev")!;
+      const id = member().threadId;
+      appServer.delayRpcMethod.set("turn/start", async () => {
+        appServer.delayRpcMethod.delete("turn/start");
+        throw Error("thread not found");
+      });
+      appServer.reportedRoots = [repoDir];
+      appServer.emit({method:"turn/completed", params:{threadId:id, turn:{
+        id:member().activeTurnId, status:"failed", error:{
+          message:"exceeded retry limit, last status: 429 Too Many Requests",
+          codexErrorInfo:{response_too_many_failed_attempts:{http_status_code:429}}
+        }
+      }}});
+      await vi.waitFor(() => expect(member().runState).toBe("stopped"));
+      expect(appServer.calls.some(c => c.method === "thread/unsubscribe" &&
+        (c.params as {threadId: string}).threadId === id)).toBe(true);
+      appServer.reportedRoots = undefined;
+      await manager.handlePostMessage(coordCaller, {kind:"question",text:"@dev Retry"});
+      await vi.waitFor(() => expect(member().activeTurnId).not.toBeNull());
+      expect(appServer.calls.filter(c => c.method === "thread/resume")).toHaveLength(2);
+      expect(member().threadId).toBe(id);
     });
 
     it("rejects an expanded or missing runtime root before a leased worker can start or resume", async () => {

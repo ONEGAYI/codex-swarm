@@ -31,7 +31,7 @@
 codex.exe -c windows.sandbox=mxc sandbox --include-managed-config --permission-profile :read-only -- cmd.exe /d /c echo SWARM_MXC_READY
 ```
 
-需要沿用原宿主策略时，由用户为 **Swarm 服务进程** 设置环境变量 `CODEX_SWARM_WINDOWS_SANDBOX=host` 后重启服务。远程或外部注入的 App Server 由相应宿主选择实现，不用本机探针代替。宿主模式可能仍使用独立账号，交接检查继续生效。
+需要沿用原宿主策略时，由用户明确选择 `CODEX_SWARM_WINDOWS_SANDBOX=host`。CLI 安装版通过 MCP 的 `env_vars` 传入，重启服务生效。本地市场版在打包时读取此变量，写入插件清单，需重新安装。恢复默认时在打包前取消该变量或指定 `mxc`。显式 `stdio://` 仍是本地进程；WebSocket 或外部注入的 App Server 由相应宿主选择实现，不用本机探针代替。宿主模式可能仍使用独立账号，交接检查继续生效。
 
 MXC 本身不需要管理员批准的沙箱安装。旧的 `elevated` 后端可能触发 Windows UAC 并更新计算机上的沙箱账号。不要用新的临时 `CODEX_HOME` 运行旧后端做对照；测试宿主回读不符的情况应使用模拟响应。
 

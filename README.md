@@ -257,6 +257,7 @@ codex-swarm clean <swarmId> [--force]    Clean attached worker chats, workspaces
 | :--- | :--- |
 | `CODEX_SWARM_HOME` | Override runtime state directory (defaults to `~/.codex-swarm`). |
 | `CODEX_SWARM_CODEX_BIN` | Explicit path to the native `codex` / `codex.exe` binary. |
+| `CODEX_SWARM_WINDOWS_SANDBOX` | Local Windows worker backend: `mxc` (default) or `host` (explicit host policy). For a local marketplace install, set this when building the plugin and reinstall it. |
 | `CODEX_APP_SERVER_URL` | Optional `ws://` URL to connect to a shared `codex app-server --listen ws://...` instead of spawning `stdio://`. |
 | `CODEX_HOME` | Override Codex configuration directory (defaults to `~/.codex`). |
 | `CODEX_SWARM_WORKER_MCP_ALLOWLIST` | Comma-separated MCP server/plugin allowlist for workers (empty string disables inherited optional servers). |

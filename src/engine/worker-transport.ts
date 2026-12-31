@@ -402,13 +402,12 @@ export class WorkerTransport {
     private readonly appServer: IAppServerClient,
     private readonly store: SwarmStore,
     private readonly resolveCoordinatorThreadId: (swarm: SwarmRecord) => Promise<string>,
-    private readonly windowsSandbox: WindowsSandbox = { mode: "mxc" }
+    private readonly windowsSandbox: WindowsSandbox = { mode: "host" }
   ) {}
 
   public async prepareWindowsSandbox(): Promise<void> {
-    const { mode, probe } = this.windowsSandbox;
-    if (process.platform !== "win32" || mode !== "mxc" || !probe) return;
-    this.mxcReady ??= this.verifyMxc(probe).catch(error => {
+    if (process.platform !== "win32" || this.windowsSandbox.mode !== "mxc") return;
+    this.mxcReady ??= this.verifyMxc(this.windowsSandbox.probe).catch(error => {
       this.mxcReady = undefined;
       throw error;
     });
@@ -789,17 +788,21 @@ export class WorkerTransport {
       ...(checkedRoots ? { runtimeWorkspaceRoots: checkedRoots() } : {}),
       excludeTurns: true
     });
-    this.receipts.delete(memberAllowlistKey(member.swarmId, member.instanceId));
-    const receipt = checkSettings({ ...member, model }, "thread/resume", result);
-    await this.applyOwnedPathsSandbox(
-      member.threadId,
-      member.sandboxMode,
-      member.workspacePath,
-      member.ownedPaths,
-      checkedRoots,
-      result.runtimeWorkspaceRoots
-    );
-    this.record(member, receipt);
+    const key = memberAllowlistKey(member.swarmId, member.instanceId);
+    this.receipts.delete(key);
+    this.configuredWorkers.delete(key);
+    try {
+      const receipt = checkSettings({ ...member, model }, "thread/resume", result);
+      await this.applyOwnedPathsSandbox(
+        member.threadId, member.sandboxMode, member.workspacePath, member.ownedPaths,
+        checkedRoots, result.runtimeWorkspaceRoots
+      );
+      this.record(member, receipt);
+    } catch (error) {
+      // The host loaded the thread, but we cannot safely start a turn on it.
+      await this.appServer.request("thread/unsubscribe", { threadId: member.threadId }).catch(() => undefined);
+      throw error;
+    }
   }
 
   private async loadCoordinatorHistoryItems(

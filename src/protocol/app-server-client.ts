@@ -37,6 +37,16 @@ interface JsonRpcErrorObject {
   data?: unknown;
 }
 
+/** A missing endpoint and an explicit stdio:// both select the local executable. */
+export function resolveAppServerUrl(explicit: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  const endpoint = (explicit ?? env.CODEX_APP_SERVER_URL)?.trim();
+  if (!endpoint || /^stdio:\/\/$/i.test(endpoint)) return undefined;
+  if (!/^wss?:\/\//i.test(endpoint) || !URL.canParse(endpoint)) {
+    throw new SwarmError("INVALID_NAME", "CODEX_APP_SERVER_URL must use stdio://, ws:// or wss://.");
+  }
+  return endpoint;
+}
+
 export interface AppServerClientOptions {
   codexBin?: string;
   serverUrl?: string;
@@ -107,7 +117,7 @@ export class AppServerClient implements IAppServerClient {
   public constructor(options?: AppServerClientOptions) {
     this.explicitCodexBin = options?.codexBin;
     this.env = options?.env ?? { ...process.env };
-    this.serverUrl = options?.serverUrl ?? this.env.CODEX_APP_SERVER_URL?.trim() ?? undefined;
+    this.serverUrl = resolveAppServerUrl(options?.serverUrl, this.env);
     this.args = options?.args ?? ["app-server", "--listen", "stdio://"];
     this.cwd = options?.cwd ?? process.cwd();
     this.clientName = options?.clientName ?? "codex-swarm";
@@ -192,7 +202,7 @@ export class AppServerClient implements IAppServerClient {
   }
 
   private createTransport(): TransportAdapter {
-    if (this.serverUrl && /^wss?:\/\//i.test(this.serverUrl)) {
+    if (this.serverUrl) {
       return new WebSocketTransport(this.serverUrl);
     }
     return new StdioTransport({
@@ -264,6 +274,12 @@ export class AppServerClient implements IAppServerClient {
         await this.connectAndHandshake();
         return;
       } catch (err) {
+        if (this.args.includes("windows.sandbox=mxc") && err instanceof SwarmError &&
+            /\bmxc\b|windows\.sandbox/i.test(err.rawMessage + " " + String(err.details.stderr ?? ""))) {
+          throw new SwarmError("PERMISSION_DENIED",
+            "Codex App Server 无法使用 MXC 启动。请核对 Codex、Windows 版本和管理策略；未切换至旧沙箱。",
+            { stage: "windows_sandbox_preflight", requested: "mxc" });
+        }
         if (this.closing || attempt >= retryCount || !this.isRetryableStartupFailure(err)) throw err;
         const delay = this.reconnectDelayMs * Math.min(8, 2 ** attempt);
         attempt += 1;

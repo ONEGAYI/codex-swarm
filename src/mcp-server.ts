@@ -21,7 +21,7 @@ import { LEASE, Sessions } from "./mcp/sessions.js";
 import { dashboard, panelSnapshot, readPanel, resource } from "./mcp/panel.js";
 import { executeToolCall } from "./mcp/tool-dispatch.js";
 import { MCP_TOOL_DEFINITIONS } from "./mcp/tool-schemas.js";
-import { AppServerClient } from "./protocol/app-server-client.js";
+import { AppServerClient, resolveAppServerUrl } from "./protocol/app-server-client.js";
 import {
   CODEX_SWARM_VERSION,
   getSwarmPaths,
@@ -113,7 +113,7 @@ export async function startSwarmMcpServer(
   const paths = getSwarmPaths(swarmHome);
   const cwd = canonicalizePath(options.cwd ?? process.cwd());
   const repoRoot = canonicalizePath(options.repoRoot ?? DEFAULT_REPO_ROOT);
-  const externalHost = Boolean(options.appServerClient || options.serverUrl || env.CODEX_APP_SERVER_URL?.trim());
+  const externalHost = Boolean(options.appServerClient || resolveAppServerUrl(options.serverUrl, env));
   const windowsSandbox = workerSandbox(env, repoRoot, externalHost, options.codexBin);
   const bridgeSessionId = options.bridgeSessionId ?? randomUUID();
   const codexThreadId = (options.codexThreadId ?? env.CODEX_THREAD_ID)?.trim() || null;
@@ -152,7 +152,7 @@ export async function startSwarmMcpServer(
   // Never redirect a remote or injected host's deletions to the local profile.
   const localCleanupHost = externalHost
     ? undefined
-    : () => new AppServerClient({ codexBin: options.codexBin, env, cwd: repoRoot, autoReconnect: false });
+    : () => new AppServerClient({ codexBin: options.codexBin, serverUrl: "stdio://", env, cwd: repoRoot, autoReconnect: false });
   const storage = new StorageLibraries(
     store, appServer, swarmHome, env.CODEX_HOME || path.join(os.homedir(), ".codex"),
     activeSessionSwarms, localCleanupHost

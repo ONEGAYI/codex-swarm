@@ -257,6 +257,7 @@ codex-swarm clean <swarmId> [--force]    清理挂载的 Worker 会话、工作�
 | :--- | :--- |
 | `CODEX_SWARM_HOME` | 覆盖运行时状态目录（默认为 `~/.codex-swarm`）。 |
 | `CODEX_SWARM_CODEX_BIN` | 显式指定原生 `codex` / `codex.exe` 可执行文件路径。 |
+| `CODEX_SWARM_WINDOWS_SANDBOX` | 本机 Windows 成员默认用 `mxc`，选 `host` 沿用宿主策略。本地市场版需在打包时指定，随后重新安装插件。 |
 | `CODEX_APP_SERVER_URL` | 可选 `ws://` 地址，用于复用外部 `codex app-server --listen ws://...` 服务。 |
 | `CODEX_HOME` | 覆盖 Codex 配置目录（默认为 `~/.codex`）。 |
 | `CODEX_SWARM_WORKER_MCP_ALLOWLIST` | 以逗号分隔的 Worker MCP 服务/插件白名单（设为空字符串可禁用继承的可选服务）。 |

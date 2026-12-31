@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { AppServerClient } from "../../src/protocol/app-server-client.js";
+import { AppServerClient, resolveAppServerUrl } from "../../src/protocol/app-server-client.js";
 
 const tempDirs: string[] = [];
 
@@ -29,6 +29,30 @@ function serverScript(body: string): string {
 }
 
 describe("AppServerClient initial startup retry", () => {
+  it("uses one transport decision for stdio and remote App Servers", () => {
+    const env = {CODEX_APP_SERVER_URL: "wss://example.invalid"};
+    expect(resolveAppServerUrl("stdio://", env)).toBeUndefined();
+    expect(resolveAppServerUrl(undefined, {CODEX_APP_SERVER_URL:" stdio:// "})).toBeUndefined();
+    expect(resolveAppServerUrl(undefined, env)).toBe(env.CODEX_APP_SERVER_URL);
+    expect(resolveAppServerUrl("", env)).toBeUndefined();
+    expect(() => new AppServerClient({serverUrl:"http://example.invalid"})).toThrow(/CODEX_APP_SERVER_URL/);
+  });
+
+  it("reports an MXC startup rejection before thread/read instead of retrying a legacy backend", async () => {
+    const client = new AppServerClient({
+      codexBin: process.execPath,
+      args: ["-e", 'console.error("unsupported value mxc for windows.sandbox");process.exitCode=2', "windows.sandbox=mxc"],
+      maxReconnectAttempts: 0
+    });
+    try {
+      await expect(client.start()).rejects.toMatchObject({
+        code:"PERMISSION_DENIED", details:{stage:"windows_sandbox_preflight", requested:"mxc"}
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
   it("recovers when early child processes exit before handshake", async () => {
     const dir = tempDir();
     const countPath = path.join(dir, "starts.json");

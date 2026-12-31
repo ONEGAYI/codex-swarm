@@ -109,6 +109,7 @@ describe("CodexInstaller (v0.4 zero-daemon)", () => {
     expect(updatedToml).toContain("startup_timeout_sec = 30");
     expect(updatedToml).toContain("tool_timeout_sec = 3600");
     expect(updatedToml).toContain("CODEX_APP_SERVER_URL");
+    expect(updatedToml).toContain("CODEX_SWARM_WINDOWS_SANDBOX");
 
     const skillMdPath = path.join(codexHome, "skills", "swarm", "SKILL.md");
     const openaiYamlPath = path.join(codexHome, "skills", "swarm", "agents", "openai.yaml");

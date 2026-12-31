@@ -334,7 +334,7 @@ class MockAppServerClient implements IAppServerClient {
     params?: unknown
   ): Promise<TResponse> {
     this.calls.push({ method, params });
-    if (method === "config/read") return { config: { mcp_servers: { swarm: {}, unused: {}, keep: {} }, plugins: { "counter@local": {} }, worker_mcp_allowlist: ["keep"] } } as TResponse;
+    if (method === "config/read") return { config: { windows: { sandbox: "mxc" }, mcp_servers: { swarm: {}, unused: {}, keep: {} }, plugins: { "counter@local": {} }, worker_mcp_allowlist: ["keep"] } } as TResponse;
     if (
       method === "thread/start" ||
       method === "thread/fork" ||
@@ -622,6 +622,7 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
       auth,
       router,
       workspaces,
+      windowsSandbox: { mode: "mxc", probe: async () => {} },
       getDaemonBaseUrl: () => "http://127.0.0.1:4321",
       codexHome: path.join(tmpDir, "isolated-codex-home"),
       defaultModel: "gpt-6.2-sol",
