@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -896,6 +896,183 @@ describe("Full-stack startSwarmMcpServer + Web board + dynamicTools + SQLite WAL
       }
     };
   }
+
+  function git(root: string, ...args: string[]) {
+    return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true }).trim();
+  }
+
+  async function bindingHarness() {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "swarm-bind-")));
+    tempDirs.push(dir);
+    const cwd = path.join(dir, "Projects");
+    const repo = path.join(cwd, "tools", "sample repo");
+    fs.mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "config", "user.name", "Swarm Test");
+    git(repo, "config", "user.email", "test@example.invalid");
+    fs.writeFileSync(path.join(repo, "spec.txt"), "approved");
+    git(repo, "add", "spec.txt");
+    git(repo, "commit", "-qm", "spec");
+    const base = git(repo, "rev-parse", "HEAD");
+    const stdin = new PassThrough(), stdout = new PassThrough();
+    const server = await startSwarmMcpServer({
+      stdin, stdout, cwd, swarmHome: path.join(dir, "home"), enableWebUi: false,
+      appServerClient: createMockAppServer(), codexThreadId: "chat"
+    });
+    serverHandles.push(server);
+    const lines = readline.createInterface({ input: stdout })[Symbol.asyncIterator]();
+    let id = 0;
+    async function call(args: object, name = "swarm") {
+      const params = { name, arguments: args };
+      stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params }) + "\n");
+      const response = JSON.parse((await lines.next()).value!);
+      return JSON.parse(response.result.content[0].text);
+    }
+    const { swarm_id } = await call({ action: "title", title: "Spec review", plan: { goal: { title: "Ship" } } });
+    expect(swarm_id).toBeTruthy();
+    return { call, cwd, repo, base, server, swarm_id };
+  }
+
+  it("binds a reviewed non-Git chat to a child repo without losing the team or touching the primary checkout", async () => {
+    const { call, cwd, repo, base, server, swarm_id } = await bindingHarness();
+    expect(await call({ action: "add", name: "dev", brief: "Develop", workspace: "share" })).toMatchObject({
+      error_code: "PERMISSION_DENIED", message: expect.stringMatching(/bind.*repo_path/)
+    });
+    const review = await call({ action: "add", name: "reviewer", brief: "Read the spec", sandbox: "read-only" });
+    expect(review.added[0].workspace_path).toBe(cwd);
+    server.store.updateMemberRuntime(swarm_id, review.added[0].instance_id, { activeTurnId: null, runState: "waiting" });
+    await call({ kind: "decision", text: "Keep the spec" }, "post_message");
+    await call({ action: "kill", name: "reviewer" });
+    const before = await call({ action: "status" });
+    fs.writeFileSync(path.join(repo, "spec.txt"), "user edits");
+    const bind = { action: "bind", repo_path: "tools/sample repo" };
+    const receipt = await call(bind);
+    expect(receipt).toMatchObject({ status: "bound", swarm_id, repo_path: repo, base_commit: base });
+    const wt = receipt.workspace_path;
+    expect(path.dirname(wt)).toBe(path.join(cwd, ".worktrees"));
+    expect(git(wt, "rev-parse", "HEAD")).toBe(base);
+    expect(git(wt, "branch", "--show-current")).toBe(receipt.git_branch);
+    expect(fs.readFileSync(path.join(wt, "spec.txt"), "utf8")).toBe("approved");
+    expect(await call(bind)).toEqual(receipt);
+    const current = await call({ action: "status" });
+    expect(current).toMatchObject({
+      swarm_id, title: "Spec review", head_seq: before.head_seq,
+      binding: { repo_path: repo, workspace_path: wt, base_commit: base, git_branch: receipt.git_branch }
+    });
+    expect(current.members).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: "coordinator", workspace_path: wt, git_branch: receipt.git_branch }),
+      expect.objectContaining({ name: "reviewer", state: "killed", workspace_path: cwd })
+    ]));
+    expect(server.store.getSwarm(swarm_id)).toMatchObject({ cwd, repoRoot: wt, plan: { goal: { title: "Ship" } } });
+    expect(await call({ action: "merge", name: "coordinator" })).toMatchObject({ error_code: "MEMBER_NOT_FOUND" });
+    expect((await call({ since: 0 }, "read_board")).messages).toContainEqual(expect.objectContaining({ text: "Keep the spec" }));
+    expect(git(repo, "branch", "--show-current")).toBe("main");
+    expect(fs.readFileSync(path.join(repo, "spec.txt"), "utf8")).toBe("user edits");
+  });
+
+  it("serializes binding with dispatch, preserves occupied destinations and keeps the integration branch after cleanup", async () => {
+    const { call, cwd, repo, base, server, swarm_id } = await bindingHarness();
+    const target = path.join(cwd, ".worktrees", "swarm-" + swarm_id.slice(0, 12));
+    fs.mkdirSync(target, { recursive: true });
+    const marker = path.join(target, "keep");
+    fs.writeFileSync(marker, "preserve me");
+    const bind = { action: "bind", repo_path: repo } as const;
+    expect(await call(bind)).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect((await call({ action: "status" })).binding).toBeUndefined();
+    expect(fs.readFileSync(marker, "utf8")).toBe("preserve me");
+    fs.renameSync(target, path.join(cwd, "reserved"));
+    const caller = { role: "coordinator", cwd, codexThreadId: "chat", bridgeSessionId: server.bridgeSessionId } as const;
+    const [receipt, result] = await Promise.all([
+      server.lifecycle.handleSwarmTool(caller, bind),
+      server.lifecycle.handleSwarmTool(caller, { action: "add", name: "reviewer", brief: "Verify" })
+    ]);
+    if (!("git_branch" in receipt) || !("added" in result)) throw Error("Expected bind and add receipts");
+    expect(result.added[0].workspace_path).toBe(receipt.workspace_path);
+    server.store.updateMemberRuntime(swarm_id, result.added[0].instance_id, { activeTurnId: null, runState: "waiting" });
+    await call({ action: "kill", name: "reviewer" });
+    await call({ kind: "done", text: "Reviewed" }, "post_message");
+    await server.lifecycle.cleanSwarm(swarm_id);
+    expect(git(target, "rev-parse", "HEAD")).toBe(base);
+    expect(git(target, "branch", "--show-current")).toBe(receipt.git_branch);
+  });
+
+  it("binds an existing integration checkout and uses its own HEAD for inherit, share, branch and gated merge", async () => {
+    const { call, cwd, repo, base } = await bindingHarness();
+    const integration = path.join(cwd, "integration");
+    git(repo, "worktree", "add", "-q", "-b", "feature", integration, base);
+    git(integration, "commit", "-qm", "integration only", "--allow-empty");
+    const head = git(integration, "rev-parse", "HEAD");
+    const bound = await call({ action: "bind", repo_path: repo, worktree_path: "integration" });
+    expect(bound).toMatchObject({ status: "bound", workspace_path: integration, git_branch: "feature", base_commit: head });
+    const batch = await call({ action: "add", members: [
+      { name: "common", brief: "read shared", workspace: "inherit", sandbox: "read-only" },
+      { name: "editor", brief: "shared git", workspace: "share" },
+      { name: "builder", brief: "isolated git", workspace: "branch" }
+    ] });
+    expect(batch).toMatchObject({ status: "added", added: [
+      { workspace_path: integration }, { workspace_mode: "share" }, { workspace_mode: "branch" }
+    ] });
+    const paths = batch.added.map((item: { workspace_path: string }) => item.workspace_path);
+    expect(new Set(paths).size).toBe(3);
+    for (const location of paths) expect(git(location, "rev-parse", "HEAD")).toBe(head);
+    for (const [index, file] of [[1, "a.txt"], [2, "b.txt"]] as const) {
+      const root = paths[index];
+      fs.writeFileSync(path.join(root, file), file);
+      git(root, "add", file);
+      git(root, "commit", "-qm", file);
+    }
+    const merge = { action: "merge", names: ["editor", "builder"] };
+    expect(await call({ ...merge, acceptance_cmd: "exit 1" })).toMatchObject({ error_code: "ACCEPTANCE_CMD_FAILED" });
+    expect(git(integration, "rev-parse", "HEAD")).toBe(head);
+    const accepted = await call({ ...merge, acceptance_cmd: "git ls-files --error-unmatch a.txt b.txt" });
+    expect(accepted).toMatchObject({ status: "merged", target_cwd: integration, acceptance_exit_code: 0 });
+    expect(git(integration, "rev-parse", "HEAD")).toBe(accepted.merged_commit_sha);
+    expect(git(repo, "rev-parse", "HEAD")).toBe(base);
+    expect(git(repo, "status", "--porcelain")).toBe("");
+    expect(fs.existsSync(path.join(repo, "a.txt"))).toBe(false);
+  });
+
+  it("refuses to bind live workers or an unrelated checkout, and never follows a switched integration branch", async () => {
+    const { call, repo, cwd, server, swarm_id } = await bindingHarness();
+    const bind = { action: "bind", repo_path: repo } as const;
+    const original = await call({ action: "status" });
+    const other = path.join(cwd, "other");
+    git(cwd, "init", "-q", "-b", "main", other);
+    git(other, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "other");
+    const foreign = path.join(cwd, "foreign");
+    git(other, "worktree", "add", "-q", "-b", "foreign", foreign);
+    const outside = path.join(path.dirname(cwd), "outside");
+    git(repo, "worktree", "add", "-q", "-b", "outside", outside);
+    for (const input of [
+      { ...bind, worktree_path: repo }, { ...bind, worktree_path: foreign },
+      { ...bind, worktree_path: "../outside" }, { ...bind, repo_path: cwd },
+      { ...bind, repo_path: path.dirname(cwd) }
+    ]) {
+      expect(await call(input)).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    }
+    const user = { role: "user", swarmId: swarm_id, cwd } as const;
+    await expect(server.lifecycle.handleSwarmTool(user, bind)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(await call({ action: "status" })).toEqual(original);
+    const { added } = await call({ action: "add", name: "reviewer", brief: "Review" });
+    const worker = { role: "worker", instanceId: added[0].instance_id, logicalName: "reviewer",
+      generation: 1, swarmId: swarm_id, parentInstanceId: "coordinator#1" } as const;
+    await expect(server.lifecycle.handleSwarmTool(worker, bind)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(await call(bind)).toMatchObject({ error_code: "MEMBER_NOT_IDLE" });
+    expect(fs.existsSync(path.join(cwd, ".worktrees"))).toBe(false);
+    server.store.updateMemberRuntime(swarm_id, added[0].instance_id, { activeTurnId: null, runState: "waiting" });
+    await call({ action: "kill", name: "reviewer" });
+    const bound = await call(bind);
+    expect(await call({ ...bind, repo_path: other })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    const task = { action: "add", name: "dev", brief: "Implement", workspace: "share" };
+    expect(await call(task)).toMatchObject({ status: "added" });
+    git(bound.workspace_path, "switch", "-qc", "different");
+    expect(await call({ action: "add", name: "next", brief: "Continue" })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(await call({ action: "merge", name: "dev" })).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    expect(await call(bind)).toMatchObject({ error_code: "PERMISSION_DENIED" });
+    git(bound.workspace_path, "switch", "-q", bound.git_branch);
+    expect(await call(bind)).toEqual(bound);
+    expect((await call({ action: "status" })).members).toHaveLength(3);
+  });
 
   it("wires full startSwarmMcpServer stack over stdio PassThrough, session-local Web board, and clean teardown", async () => {
     const swarmHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-swarm-server-it-"));

@@ -19,6 +19,7 @@ import type {
   SandboxMode,
   SwarmAddOutput,
   SwarmAddedMemberView,
+  SwarmBindOutput,
   SwarmChannelOutput,
   SwarmChannelStatusView,
   SwarmErrorCode,
@@ -201,6 +202,7 @@ export class RosterManager {
       .map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
     return {
       swarm_id: freshSwarm.swarmId,
+      ...(freshSwarm.binding ? { binding: freshSwarm.binding } : {}),
       title: freshSwarm.title,
       board_url: this.deps.getBoardUrl(freshSwarm.swarmId),
       head_seq: freshSwarm.headSeq,
@@ -433,6 +435,51 @@ export class RosterManager {
       return { swarm_id: "", title: "No active swarm", board_url: "", head_seq: 0, channels: [], members: [] };
     }
     return this.buildSwarmStatusOutput(resolved.swarm, false);
+  }
+
+  private async resolveBinding(swarm: SwarmRecord, repoPath: string, worktreePath?: string) {
+    const { workspaces } = this.deps;
+    if (!workspaces.resolveBinding) {
+      throw new SwarmError("PERMISSION_DENIED", "This workspace provider does not support binding.");
+    }
+    return workspaces.resolveBinding(swarm, repoPath, worktreePath);
+  }
+
+  private async verifyBinding(swarm: SwarmRecord): Promise<void> {
+    const binding = swarm.binding;
+    if (!binding) return;
+    const coordinator = this.deps.store.getMemberByInstanceId(swarm.swarmId, COORDINATOR_INSTANCE_ID);
+    if (swarm.repoRoot !== binding.workspace_path || coordinator?.workspacePath !== binding.workspace_path) {
+      throw new SwarmError("PERMISSION_DENIED", "The coordinator and Git integration paths disagree.");
+    }
+    await this.resolveBinding(swarm, binding.repo_path, binding.workspace_path);
+  }
+
+  public async handleBind(caller: CallerContext, input: SwarmToolInput): Promise<SwarmBindOutput> {
+    const { store } = this.deps;
+    if (caller.role !== "coordinator" ||
+        (caller.codexThreadId && store.findMemberByThreadId(caller.codexThreadId)?.role === "worker")) {
+      throw new SwarmError("PERMISSION_DENIED", "Only the coordinator can bind an integration workspace.");
+    }
+    const repoPath = input.repo_path?.trim();
+    if (!repoPath) throw new SwarmError("INVALID_NAME", "bind requires repo_path.");
+    const team = store.findCoordinatorSwarm(caller, false);
+    if (!team || (caller.swarmId && caller.swarmId !== team.swarmId)) {
+      throw new SwarmError("MEMBER_NOT_FOUND", "Create the team with action='title' before binding.");
+    }
+    const swarmId = team.swarmId;
+    return this.withRosterLock(swarmId, async () => {
+      const swarm = store.getSwarm(swarmId);
+      if (swarm?.status !== "ACTIVE") throw new SwarmError("MEMBER_NOT_FOUND", "No active swarm.");
+      if (!swarm.binding) store.assertCanBind(swarmId);
+      const binding = await this.resolveBinding(swarm, repoPath, input.worktree_path);
+      if (!swarm.binding) {
+        const coordinator = store.bindWorkspace(swarmId, binding);
+        this.deps.workspaceOps.resetBaseline(swarmId);
+        this.deps.emitMemberUpdated(coordinator);
+      }
+      return { status: "bound", swarm_id: swarmId, ...binding };
+    });
   }
 
   public async handleModels(caller: CallerContext, includeHidden: boolean, providerOverride?: string): Promise<SwarmModelsOutput> {
@@ -726,12 +773,15 @@ export class RosterManager {
 
     // A first worker's overrides must not become the coordinator's defaults.
     const resolved = await this.resolveCallerContext(caller, { createIfMissing: true });
-    const swarm = resolved.swarm!;
+    const swarmId = resolved.swarm!.swarmId;
 
-    return this.withRosterLock(swarm.swarmId, async () => {
-      if (!this.deps.store.getSwarm(swarm.swarmId)) {
-        throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarm.swarmId}" does not exist.`, { swarmId: swarm.swarmId });
+    return this.withRosterLock(swarmId, async () => {
+      // A bind queued ahead of this add may have changed both the parent and Git base.
+      const swarm = this.deps.store.getSwarm(swarmId);
+      if (!swarm) {
+        throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarmId}" does not exist.`, { swarmId });
       }
+      await this.verifyBinding(swarm);
       this.deps.onSwarmActivated?.(swarm.swarmId);
       const allExistingMembers = this.deps.store.listMembers(swarm.swarmId, { includeKilled: true });
       const parentMember = allExistingMembers.find(m => m.instanceId === resolved.actorInstanceId);
@@ -1427,12 +1477,13 @@ export class RosterManager {
       if (!swarm || !swarm.repoRoot) {
         throw new SwarmError("MEMBER_NOT_FOUND", "Active Git-backed swarm is required for merge.");
       }
+      await this.verifyBinding(swarm);
       const repoRoot: string = swarm.repoRoot;
 
       const targets: MemberRecord[] = [];
       for (const targetName of targetNames) {
         const target = this.deps.store.resolveMemberRef(swarm.swarmId, targetName);
-        if (!target || !target.gitBranch) {
+        if (target?.role !== "worker" || !target.gitBranch) {
           throw new SwarmError(
             "MEMBER_NOT_FOUND",
             `Member "${targetName}" with an isolated share/branch workspace was not found.`,

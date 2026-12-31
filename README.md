@@ -19,7 +19,7 @@ English | [简体中文](./README.zh-CN.md)
 ## Highlights
 
 - **Lightweight & Zero-Daemon**: Runs as a single-process stdio MCP server (`dist/mcp-server.js`) tied cleanly to the Codex session lifecycle—only one runtime dependency (`zod`), built-in `node:sqlite` WAL storage, `child_node_max = 1`, `WAL = 0 B` after closeout, zero C++ native addons, and zero upstream `codex-rs` patches.
-- **Portable, One-Command Setup**: Works on macOS, Linux, and Windows via `node dist/cli.js install` + `doctor`. Automatically backs up `~/.codex/config.toml`, surgically registers `[mcp_servers.swarm]`, syncs `$swarm`, isolates all runtime state/worktrees outside target repos (`~/.codex-swarm/`), and removes cleanly with `codex-swarm uninstall`.
+- **Portable, One-Command Setup**: Works on macOS, Linux, and Windows via `node dist/cli.js install` + `doctor`. Automatically backs up `~/.codex/config.toml`, surgically registers `[mcp_servers.swarm]`, syncs `$swarm`, stores runtime state and isolated worker checkouts outside target repos (`~/.codex-swarm/`), and removes cleanly with `codex-swarm uninstall`.
 - **Proven Speed, Efficiency & Quality Gains**: Up to **+25.4%** blind-evaluated visual/UX quality over built-in subagents (**+53.4%** over single session, `8/8` first-place sweep), **-43.4%** uncached input tokens, **-52.3%** coordinator spend, **-67.8%** cumulative image retransmission bandwidth, and **15–17 min** 4-author parallel integration.
 
 ---
@@ -128,7 +128,7 @@ For module boundaries, schema details, and state transitions, see [docs/architec
 
 - **Node.js**: `>=22.13.0` (uses built-in `node:sqlite` `DatabaseSync` and `path.posix.matchesGlob`; `zod` is the only runtime dependency)
 - **Package Manager**: `pnpm` (`11.x` recommended)
-- **Git**: `git` CLI (`worktree` support required for `share` / `branch` modes)
+- **Git**: `git` CLI (`worktree` support required for `bind` / `share` / `branch` modes)
 - **OpenAI Codex**: `codex` CLI (`>=0.171.0`) or Codex Desktop App supporting `codex app-server` v2 and `thread/fork.attachToSource`
 
 ---
@@ -183,11 +183,28 @@ Invoke `$swarm` explicitly in Codex CLI or Codex Desktop App when a task benefit
 $swarm Write shared contracts and types first, then add core, api, and ui in one batch using inherit + owned_paths (or share worktrees for overlapping refactors); once integrated, spawn an adversarial verifier for peer review and summarize the verified results.
 ```
 
+### Work on a child repository from a parent-folder chat
+
+With the chat open in `Projects/` and the repository in `Projects/tools/sample/`, ask:
+
+> $swarm Implement the reviewed spec in tools/sample. Keep the review board and use an isolated integration worktree.
+
+The coordinator initializes the team with `title` if needed. For an active review team, finish and retire the `inherit` reviewers by name without closing the team. Then choose **one** `swarm` call:
+
+| Goal | Arguments |
+| --- | --- |
+| Create a worktree from the project's current commit | `{"action":"bind","repo_path":"tools/sample"}` |
+| Reuse a designated linked worktree of that repository | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
+
+Paths resolve inside the original chat directory. Automatic creation uses its `.worktrees/` directory (which must be ignored if the chat is inside Git). Uncommitted edits stay in the primary checkout. Direct `inherit` workers use the integration directory; `share` and `branch` start from its current `HEAD`. Coordinator merges and acceptance commands run there, too.
+
+Use `status.binding` for the path, branch and initial commit. Set the working directory of shell commands explicitly. Initial binding requires no live workers or past isolated workers. A team cannot switch targets once bound. Worker cleanup leaves the integration worktree and branch intact.
+
 ### MCP Tool Surface
 
 | Tool | Role | Key Actions / Arguments |
 | :--- | :--- | :--- |
-| `swarm` | Coordinator & Workers | `status`, `models`, `add` (single, `n`, `tasks`, or batch `members` with optional `skills`), `model`, `kill` (single, batch `names`, or `all_workers`), `title` (coordinator-only), `channel`, `merge` (single or batch `names`) |
+| `swarm` | Coordinator & Workers | `status`, `models`, `add` (single, `n`, `tasks`, or batch `members` with optional `skills`), `model`, `kill` (single, batch `names`, or `all_workers`), `title` and `bind` (coordinator-only), `channel`, `merge` (single or batch `names`) |
 | `post_message` | Coordinator & Workers | Post to `main` or `#channel` with `kind` (`contract`, `decision`, `discovery`, `question`, `review`, `blocker`, `done`), `delivery` (`queue` default; `steer`/`interrupt` coordinator/parent-only), and structured `artifacts` |
 | `read_board` | Coordinator & Workers | Incremental history (`since`), exact untruncated reads (`seqs`), `channel` / `kind` filters, `16 KB` pagination budget, and member cursors (`status: true`) |
 | `swarm_wait` | Coordinator only | Event-driven wait from `since` (`wait_until: "mention" \| "all_idle"`) with 30s progress heartbeats and urgent interrupts |

@@ -23,6 +23,7 @@ export type SwarmErrorCode =
 
 export type SwarmAction =
   | "status"
+  | "bind"
   | "models"
   | "add"
   | "model"
@@ -103,10 +104,19 @@ export interface SwarmPlan {
   threads?: Array<{ id: string; title: string; goal?: string; tasks: string[] }>;
 }
 
+export interface WorkspaceBinding {
+  repo_path: string;
+  workspace_path: string;
+  git_branch: string;
+  base_commit: string;
+}
+
 export interface SwarmRecord {
   swarmId: string;
+  /** Original chat directory, independent of the checkout used for development. */
   cwd: string;
   repoRoot: string | null;
+  binding?: WorkspaceBinding;
   title: string;
   status: SwarmStatus;
   coordinatorThreadId: string | null;
@@ -261,6 +271,8 @@ export interface SwarmAddMemberSpec {
 
 export interface SwarmToolInput {
   action: SwarmAction;
+  repo_path?: string;
+  worktree_path?: string;
   name?: string;
   names?: string[];
   members?: SwarmAddMemberSpec[];
@@ -337,6 +349,7 @@ export interface SwarmMemberStatusView extends WorkerSettingsView {
 
 export interface SwarmStatusOutput {
   swarm_id: string;
+  binding?: WorkspaceBinding;
   title: string;
   board_url: string;
   head_seq: number;
@@ -439,8 +452,14 @@ export interface SwarmMergeOutput {
   merged: SwarmMergedEntryView[];
 }
 
+export interface SwarmBindOutput extends WorkspaceBinding {
+  status: "bound";
+  swarm_id: string;
+}
+
 export type SwarmToolOutput =
   | SwarmStatusOutput
+  | SwarmBindOutput
   | SwarmModelsOutput
   | SwarmAddOutput
   | SwarmModelUpdateOutput
@@ -659,6 +678,8 @@ export interface IMentionRouter {
 
 export interface IWorkspaceManager {
   detectGitRepoRoot(cwd: string): Promise<string | null>;
+  /** Resolve an existing binding without retargeting it, or prepare the first one. */
+  resolveBinding?(swarm: SwarmRecord, repoPath: string, worktreePath?: string): Promise<WorkspaceBinding>;
   prepareWorkspace(params: {
     swarmId: string;
     baseCwd: string;

@@ -1,6 +1,6 @@
 ---
 name: swarm
-description: Coordinate parallel Codex worker threads through a shared sequenced message board, path-leased shared workspaces or isolated Git worktrees, adversarial verifiers, and batch gated branch merges when invoked with the swarm skill.
+description: Coordinate parallel Codex workers through a shared board, bind a child repository to an integration worktree in the current chat, and manage isolated work, verification and gated merges.
 ---
 
 # Codex Swarm Coordinator (`$swarm`)
@@ -15,7 +15,7 @@ When invoked, act as the **swarm coordinator** over persistent Codex worker thre
 
 | Tool | Purpose |
 | :--- | :--- |
-| `swarm` | `status`, `models`, `add` (single or batch `members`), `model`, `kill` (single, batch `names`, or `all_workers`), `title`, `channel`, `merge` (single or batch `names`) |
+| `swarm` | `status`, `models`, `bind` (coordinator only), `add` (single or batch `members`), `model`, `kill` (single, batch `names`, or `all_workers`), `title`, `channel`, `merge` (single or batch `names`) |
 | `post_message` | Post with required `kind` (`contract`, `decision`, `discovery`, `question`, `review`, `blocker`, `done`), optional `channel`, `artifacts` (files/commits/diffs/screenshots/logs), and `delivery` (`queue` default; `steer`/`interrupt` coordinator/parent-only). Close a pinned blocker with `kind: "done"` citing its `#seq`. Worker calls also piggyback any `unread_mentions`. |
 | `read_board` | Read history by `since` (exclusive `seq > since`), `seqs`, `channel`, or `kind` (`16 KB` range byte budget; `seqs:[N]` exact read untruncated; `status: true` returns member cursors). Member cursors advance only on contiguous, unfiltered reads. |
 | `swarm_wait` | Coordinator async wait on `since` (`wait_until: "all_idle"` converges a batch into one wakeup; 30s heartbeats). When calling via an outer `code_mode`/`exec` wrapper, pass a long `yield_time_ms` (e.g. `60000`) to the **outer wrapper only**—never inside `swarm_wait` arguments (strict schema rejects unknown keys)—and never micro-poll with `1000ms`. |
@@ -33,6 +33,20 @@ For a completed team flagged `repairCandidate`, run `verify_repair` with the exa
 
 ## 2. Coordinator Lean Budget & Upfront Contracts
 
+### Choose the integration checkout before writing
+
+Check `swarm{action:"status"}`. Initialize with `title` if necessary, then check the coordinator's `workspace_path`. If the chat is in a parent folder and the user named a project, locate its exact Git root using the project index or filesystem. When unambiguous, proceed in this chat without asking the user to choose an isolation mechanism. Skip binding for review-only work or when already in the intended isolated checkout.
+
+For a review → development handoff, collect the reviews and `kill` the finished `inherit` reviewers by name. Keep the team active: do not send the coordinator's closing `done`. Initial binding requires no live workers (including waiting workers) and no earlier `share`/`branch` workers. The board, plan and review history stay available.
+
+Choose **one** `swarm` call. Both paths must resolve inside the original chat directory:
+- Create a dedicated integration tree from the project's committed `HEAD`: `{"action":"bind","repo_path":"tools/sample"}`.
+- Reuse a designated, registered linked checkout on its own local branch: `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}`. Never select the primary checkout as `worktree_path`.
+
+Wait for `status:"bound"` before `add`. Compare `status.binding` and the coordinator's `workspace_path` to the receipt. Check `git -C <workspace_path> rev-parse --show-toplevel HEAD` and the branch. `base_commit` is the initial commit; later commits may advance `HEAD`. Repeating the same binding verifies it; do not redirect a bound team. **The chat shell does not change directories**. Use the returned path explicitly for edits, integration and checks. If binding fails, resolve the cause; never fall back to the primary checkout, use `owned_paths` to change roots, or launch a nested session.
+
+### Prepare contracts in the selected workspace
+
 - **Write shared contracts + quality baseline upfront**: before Turn-0 fan-out on greenfield or cross-module work, write shared interfaces, types, constants, cross-module invariants, and acceptance criteria on disk. **For web/UI/interactive visual deliverables**, also include a concrete Visual & Performance Baseline (lighting/contrast hierarchy, surface depth & typography tokens, draw-call/render budgets, layout safe zones for both `1440×900` and `1280×720`, and foreground-to-background staging including the default live/start view).
 - **Materialize large pasted specs to a file before fan-out**: if the user pastes substantial requirements, logs, or transcripts directly into chat, write that text to a shared file on disk before spawning workers and cite the file path in `#1` / briefs so all workers read the exact same source without drift or misattribution.
 - **Own thin integration glue, NOT duplicate QA suites**: while parallel authors build modules, the coordinator may write thin entry/glue files (e.g. app entrypoint, router/wiring, config) and run fast syntax/build checks—**do NOT write duplicate full QA/browser harnesses in coordinator before `verifier`**. For visual/UI builds, **keep coordinator visual history `<= 2` JPEG images** (final sign-off composite + at most 1 targeted check) so coordinator context stays lean and cost matches built-in subagents.
@@ -43,13 +57,13 @@ For a completed team flagged `repairCandidate`, run `verify_repair` with the exa
 ## 3. Workspace Isolation (`inherit` First; `HEAD` Rule)
 
 1. **`workspace: "inherit"` + `owned_paths` (default)**: use whenever parallel authors touch disjoint files. Avoids worktree overhead and merges while `codex-swarm` enforces add-time lease conflicts (`OWNED_PATHS_CONFLICT`), sandbox `writableRoots`, and post-turn per-worker `fileChange`/diff audits.
-2. **`workspace: "share"` (isolated Git worktrees)**: use for overlapping edits, risky refactors, or conflicting builds. **`share` forks from Git `HEAD`—commit any uncommitted shared contracts or starter files first.** `codex-swarm` creates Git-ignored directory junctions for local `node_modules`, `.venv`, and `venv` (safely unlinked before archive/cleanup). Instruct each `share` author to commit verified changes on its branch before posting `[done]`.
-3. **`workspace: "branch"` (standalone clone)**: use `git clone --no-hardlinks` only when build caches or Git index ops need separate repo roots. **Also forks from Git `HEAD`—commit uncommitted files first.**
+2. **`workspace: "share"` (isolated Git worktrees)**: use for overlapping edits, risky refactors, or conflicting builds. `codex-swarm` creates Git-ignored directory junctions for local `node_modules`, `.venv`, and `venv` (safely unlinked before archive/cleanup).
+3. **`workspace: "branch"` (standalone clone)**: use `git clone --no-hardlinks` only when build caches or Git index ops need separate repo roots. Both isolated modes start from the integration tree's current committed `HEAD`, not uncommitted materials. Verify necessary inputs before fan-out. Commit shared inputs and verified worker changes on their respective branches only when authorized.
 4. **Read-only reviewers**: names matching `verifier`, `reviewer`, `auditor`, `scout`, `inspector`, or `attacker` (including `-2`/`_api` suffixes) default to `workspace: "inherit"` and `sandbox: "read-only"`, and automatically receive the Adversarial Verifier Protocol in their initial assignment. If build or browser commands need temp writes, pass `sandbox: "workspace-write"` (or `"danger-full-access"` in headless CLI environments where required) and instruct the worker not to edit repo source files.
 
 ## 4. Turn-0 Startup & Balanced `3–4` Author Team Sizing
 
-1. **Check active swarm state & prepare shared contracts**: in a reused repo or resumed session, call `swarm{action:"status"}` first so you do not silently attach to an unclosed prior swarm. Materialize any substantial user-pasted text to a shared file, write shared contracts on disk, and `git commit` first if spawning `share`/`branch` workers.
+1. **Check the team and target**: call `swarm{action:"status"}` first. After initialization follow section 2 before writing files or spawning authors.
 2. **Set title & plan**: call `swarm{action:"title", title:"...", plan:{goal:{title:"..."}, tasks:{"core":"...","api":"...","ui":"...","verifier":"..."}, threads:[...]}}`. **Keys in `plan.tasks` and entries in `plan.threads[].tasks` MUST match worker logical names** (or `instance_id`s) so Web UI completion tracks automatically from their `[done]` posts. Call `swarm{action:"title", plan:...}` again mid-swarm whenever scope or replacements change the roster. Post cross-module invariants and ownership as `kind: "contract"`.
 3. **Create `#channel`s only for large swarms** (>6–8 workers or independent subsystems): `swarm{action:"channel", op:"create", channel:"parser", topic:"..."}`.
 4. **Spawn `3–4` balanced authors in ONE batch `add{members}` call — NEVER spawn `verifier` at `t = 0`**:
@@ -59,6 +73,7 @@ For a completed team flagged `repairCandidate`, run `verify_repair` with the exa
    - **Live adjustment**: `swarm{action:"model",name:"core",effort:"max",speed:"fast"}` changes subsequent steps and wakes. Omitted fields stay unchanged; use `"inherit"` for effort or speed to re-read the parent. Report `settings.status` accurately: `verified` = matching host readback, `applied` = active turn accepted, `unverified` or absent = no complete confirmation. Host modes need not equal outbound reasoning effort; neither the receipt nor the advertised multiplier measures backend performance.
    - **Author verification economy**: authors run fast syntax/type/unit checks for their slice—and **for web/UI/interactive visual modules**, at most **`<= 2` resized single-pass JPEG self-checks** (`<= 1280px` wide or 2×2 sheet `>= 640×360`/tile; zero raw multi-MB PNGs)—never duplicating exhaustive multi-viewport or full-suite QA across every author.
    - **Concise four-part brief**: (a) writable `owned_paths`, read paths, and contract `#seq`; (b) exact acceptance checks; (c) integrity rule (real dependencies, preserve assertions); (d) evidence rule (commands + actual output; fail-first `red-to-green` only for bug fixes/regressions).
+   - **Check before writes**: include the expected checkout or isolation mode, baseline and repository-relative write boundary in each brief. Workers must stop and report mismatches before editing or building. Check `added[]` for `workspace_mode`, `workspace_path` and `sandbox`; direct `inherit` workers share the coordinator's tree and isolated workers each need their own checkout.
 
 ```json
 {

@@ -234,6 +234,32 @@ try {
     assert.equal((await status(b)).swarm_id, second.swarm_id);
     assert.equal((await call(b, "swarm_storage")).teams.some(t => t.id === third.swarm_id), false);
     console.log("PASS: B cleaned C after C was archived, A cannot reuse the token, B retains its own team");
+
+    const projects = path.join(home, "projects");
+    const sample = path.join(projects, "tools", "sample");
+    const git = (...args) => execFileSync("git", args, { env, windowsHide: true, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main", sample);
+    git("-C", sample, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base", "--allow-empty");
+    const d = (await rpc("thread/start", { cwd: projects, approvalPolicy: "never", sandbox: "workspace-write" })).thread.id;
+    await rpc("thread/inject_items", {
+      threadId: d,
+      items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Review tools/sample." }] }]
+    });
+    const review = await title(d, "Review");
+    await call(d, "post_message", { kind: "review", text: "Ready to implement" });
+    const binding = await call(d, "swarm", { action: "bind", repo_path: "tools/sample" });
+    const bound = await status(d);
+    assert.equal(binding.swarm_id, review.swarm_id);
+    assert.equal(bound.members[0].workspace_path, binding.workspace_path);
+    assert.equal(bound.members[0].git_branch, binding.git_branch);
+    assert.equal(fs.realpathSync(binding.repo_path), fs.realpathSync(sample));
+    assert.equal(git("-C", binding.workspace_path, "rev-parse", "HEAD"), git("-C", sample, "rev-parse", "HEAD"));
+    assert.equal(git("-C", sample, "branch", "--show-current"), "main");
+    assert.equal((await call(d, "read_board", { since: 0 })).messages[0].text, "Ready to implement");
+    assert.equal((await status(b)).binding, undefined);
+    await call(d, "post_message", { kind: "done", text: "Bound in the same chat" });
+    await rpc("thread/archive", { threadId: d });
+    console.log("PASS: plugin bound a child repository from a non-Git chat, preserving its board and primary checkout");
   }
   const watch = (thread, args = {}) => call(thread, "swarm_board", {action:"watch", ...args});
   const current = await watch(a);
@@ -286,7 +312,7 @@ try {
   assert.equal((await status(b)).swarm_id, second.swarm_id);
   console.log(
     plugin
-      ? "PASS: installed plugin, 3 threads across 2 repos, 1 serving PID, isolated teams and panels, B survives A release"
+      ? "PASS: installed plugin, 4 threads across 3 repos, 1 serving PID, isolated teams and panels, B survives A release"
       : "PASS: 2 threads, 1 MCP PID, 2 leases, distinct boards/messages/panels, B survives A release"
   );
   await rpc("thread/archive", { threadId: b });

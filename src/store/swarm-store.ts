@@ -31,6 +31,7 @@ import type {
   SwarmPlan,
   SwarmRecord,
   SwarmStatus,
+  WorkspaceBinding,
   WorkspaceMode
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS swarms (
   swarm_id TEXT PRIMARY KEY,
   cwd TEXT NOT NULL,
   repo_root TEXT,
+  binding_json TEXT,
   title TEXT NOT NULL,
   status TEXT NOT NULL,
   coordinator_thread_id TEXT,
@@ -204,6 +206,7 @@ function rowToSwarm(r: SqlRow): SwarmRecord {
     swarmId: String(r.swarm_id),
     cwd: String(r.cwd),
     repoRoot: (r.repo_root as string | null) ?? null,
+    ...(r.binding_json ? { binding: JSON.parse(String(r.binding_json)) as WorkspaceBinding } : {}),
     title: String(r.title),
     status: r.status as SwarmStatus,
     coordinatorThreadId: (r.coordinator_thread_id as string | null) ?? null,
@@ -347,6 +350,9 @@ export class SwarmStore {
           this.db.exec("ALTER TABLE members ADD COLUMN left_after_seq INTEGER;");
         }
         const swarms = this.db.prepare("PRAGMA table_info(swarms)").all();
+        if (!swarms.some((column) => column.name === "binding_json")) {
+          this.db.exec("ALTER TABLE swarms ADD COLUMN binding_json TEXT;");
+        }
         if (!swarms.some((column) => column.name === "owner_pid")) this.db.exec("ALTER TABLE swarms ADD COLUMN owner_pid INTEGER;");
         if (!swarms.some((column) => column.name === "worker_template_thread_id")) {
           this.db.exec("ALTER TABLE swarms ADD COLUMN worker_template_thread_id TEXT;");
@@ -489,6 +495,36 @@ export class SwarmStore {
   public getSwarm(swarmId: string): SwarmRecord | null {
     const row = this.db.prepare("SELECT * FROM swarms WHERE swarm_id=?").get(swarmId) as SqlRow | undefined;
     return row ? rowToSwarm(row) : null;
+  }
+
+  // Check both before creating a checkout and inside the write transaction.
+  public assertCanBind(swarmId: string): void {
+    const team = this.requireSwarm(swarmId);
+    if (team.status !== "ACTIVE" || team.binding) {
+      throw new SwarmError("PERMISSION_DENIED", "Only an active, unbound team can change workspace.");
+    }
+    const workers = this.listMembers(swarmId).filter(m => m.role === "worker");
+    const live = workers.filter(m => m.phase !== "KILLED");
+    if (live.length) {
+      throw new SwarmError("MEMBER_NOT_IDLE", "Finish and retire active workers before binding. Review history is retained.",
+        { workers: live.map(m => m.instanceId) });
+    }
+    // Old isolated branches, archives and cleanup must keep their original Git repository.
+    if (workers.some(m => m.workspaceMode !== "inherit")) {
+      throw new SwarmError("PERMISSION_DENIED", "Cannot redirect a team with existing isolated workspace history.");
+    }
+  }
+
+  public bindWorkspace(swarmId: string, binding: WorkspaceBinding): MemberRecord {
+    return this.tx(() => {
+      this.assertCanBind(swarmId);
+      const now = Date.now();
+      this.db.prepare("UPDATE swarms SET repo_root=?, binding_json=?, updated_at_ms=? WHERE swarm_id=?")
+        .run(binding.workspace_path, JSON.stringify(binding), now, swarmId);
+      this.db.prepare("UPDATE members SET workspace_path=?, git_branch=?, updated_at_ms=? WHERE swarm_id=? AND instance_id=?")
+        .run(binding.workspace_path, binding.git_branch, now, swarmId, COORDINATOR_INSTANCE_ID);
+      return this.requireMember(swarmId, COORDINATOR_INSTANCE_ID);
+    });
   }
 
   // A checkout can host many chats. A path is never evidence of ownership.

@@ -48,7 +48,7 @@ src/
 │   ├── wakeup-scheduler.ts         # Micro-batched debounced mention wakeups & coordinator wait notifications
 │   ├── windows-directory-access.ts # Windows-only read-only check for READ_CONTROL and WRITE_DAC
 │   ├── worker-transport.ts         # Codex thread/fork/resume config, sandbox policy, & Adversarial Verifier prompt
-│   ├── workspace-manager.ts        # inherit leases, share worktrees + dependency junctions, branch clones, batch merge
+│   ├── workspace-manager.ts        # integration checkout binding, inherit leases, share worktrees + dependency junctions, branch clones, batch merge
 │   └── workspace-ops.ts            # Per-turn fileChange & diff auditing against owned_paths leases
 ├── mcp/
 │   ├── manage.ts                   # Coordinator storage queries and management
@@ -92,7 +92,7 @@ The shared path planner keeps explicit directory markers when storing leases. Fo
 
 `SwarmStore` (`src/store/swarm-store.ts`) manages `state-v3.sqlite` with `PRAGMA journal_mode = WAL`, `PRAGMA busy_timeout = 5000`, and `PRAGMA foreign_keys = ON`. Core tables:
 
-- `swarms`: Swarm metadata, `cwd`, `repo_root`, `status` (`ACTIVE` | `COMPLETED` | `ARCHIVED`), `head_seq`, `plan_json`, `board_url`, `ui_token`, `worker_template_thread_id`.
+- `swarms`: Swarm metadata, `cwd`, `repo_root`, `binding_json`, `status` (`ACTIVE` | `COMPLETED` | `ARCHIVED`), `head_seq`, `plan_json`, `board_url`, `ui_token`, `worker_template_thread_id`.
 - `members`: `instance_id` (`<logicalName>#<generation>`), `role`, `phase`, `run_state`, `model`, `effort`, `service_tier`, `speed_multiplier` (advertised, nullable), `workspace_mode`, `workspace_path`, `git_branch`, `owned_paths_json`, `channels_json`, `last_read_seq`, `last_delivered_seq`, `compaction_count`, `joined_after_seq`, `left_after_seq`.
 - `channels` & `channel_events`: `main` (immutable) plus topic channels and membership events.
 - `messages` & `message_recipients`: Sequenced `#seq` posts with `kind`, `delivery_mode`, `artifacts_json`, `full_brief_text`, and normalized recipient rows (`message_recipients(swarm_id, target_instance_id, msg_seq)`) for O(matching messages) unread queries.
@@ -121,13 +121,17 @@ With `track: true`, the panel submits the batch once via `swarm_cleanup` and rea
 
 ## 5. Workspace Modes & Enforcement
 
+The coordinator's `bind` action keeps `swarms.cwd` as the host chat directory. While holding the roster lock, it creates a project-owned worktree or verifies an existing linked checkout. A single SQLite transaction updates `repo_root` (the integration root), `binding_json` (source, checkout, branch and initial commit) and the coordinator's `workspace_path`. Historical members retain their own paths. The first bind requires an active team without live workers or any isolated-worker history. Old and unbound teams use their original routing.
+
+`add` and `merge` re-read the binding under the same lock and check Git registration and the current branch. The branch may advance. Direct worker forks inherit the integration path; isolated checkouts start at its current `HEAD`. Coordinator merges, acceptance and rollback use this target. Worker cleanup only owns the managed worker directories and branch namespace, not the project’s integration worktree.
+
 On Windows, independent workers use `-XX:+PerfDisableSharedMem` at fork and resume unless the host or shell policy already configures JVM options. This avoids sandbox-owned HotSpot performance directories without modifying the global environment. A short-lived Windows PowerShell reader checks DELETE access via OPEN_EXISTING, never sets a deletion disposition, and skips reparse point traversal. Only workspace-only previews may omit blocked workspaces; full cleanup must retain the registry if any workspace is blocked. A rejected Git removal does not authorize recursive filesystem fallback.
 
 In a shared checkout, only completed per-thread file changes (including rename destinations) identify the author. Failed and declined patches are not writes. Diff and Git fallback paths outside known leases are reported once per team as unattributed changes, not worker blockers.
 
 | Mode | Creation | Isolation Mechanism | Integration / Teardown |
 | :--- | :--- | :--- | :--- |
-| `inherit` | Reuses repo `cwd` | Add-time `owned_paths` glob overlap check (`OWNED_PATHS_CONFLICT`), narrowed sandbox `writableRoots`, post-turn `fileChange` + `git diff` audit (`WorkspaceOps`) | Direct edits; coordinator or `verifier` validates integrated tree |
+| `inherit` | Reuses the parent's `workspace_path` | Add-time `owned_paths` glob overlap check (`OWNED_PATHS_CONFLICT`), narrowed sandbox `writableRoots`, post-turn `fileChange` + `git diff` audit (`WorkspaceOps`) | Direct edits; coordinator or `verifier` validates integrated tree |
 | `share` | `git worktree add` under `~/.codex-swarm/worktrees/<swarmId>/` | Separate working directory + branch (`swarm/<swarmId>/<name>-<gen>`); auto-links Git-ignored `node_modules`, `.venv`, `venv` | `swarm{action:"merge", names, strategy, acceptance_cmd}` with rollback to `preBatchHead`; dirty `kill` archives to `refs/swarm-archive/...` |
 | `branch` | `git clone --no-hardlinks` under `~/.codex-swarm/clones/<swarmId>/` | Independent Git repository & index state | Same gated batch `merge` & archive-protected `kill` |
 

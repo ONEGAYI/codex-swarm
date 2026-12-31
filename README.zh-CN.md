@@ -19,7 +19,7 @@
 ## 核心优势
 
 - **轻量零常驻**：单进程 stdio MCP（`dist/mcp-server.js`）随 Codex 会话拉起与回收，仅包含 `1` 个运行时依赖（`zod`）与内置 `node:sqlite` WAL，运行期 Node 子进程峰值 `1`，退出后 `WAL = 0 B`，无后台守护进程、无 C++ 原生编译依赖、不改上游 `codex-rs`。
-- **便携安装与安全卸载**：支持 macOS、Linux 与 Windows，一条 `node dist/cli.js install` + `doctor` 自动备份 `~/.codex/config.toml`、无损写入 `[mcp_servers.swarm]` 并同步 `$swarm` 技能，所有运行时数据与工作树统一收敛在 `~/.codex-swarm/`，随时可通过 `codex-swarm uninstall` 干净移除。
+- **便携安装与安全卸载**：支持 macOS、Linux 与 Windows，一条 `node dist/cli.js install` + `doctor` 自动备份 `~/.codex/config.toml`、无损写入 `[mcp_servers.swarm]` 并同步 `$swarm` 技能，默认将运行时数据与成员的独立工作区存放在 `~/.codex-swarm/`，随时可通过 `codex-swarm uninstall` 干净移除。
 - **速度与效果实测双优**：相比 Codex 内置 Subagents，双盲评测质量最高提升 **+25.4%**（相比单会话 **+53.4%**，实现 `8/8` 视角全冠），未命中缓存输入降低 **-43.4%**、主控线程花费降低 **-52.3%**、视觉重传带宽降低 **-67.8%**，`4` 名作者并行集成仅 **15–17 分钟**。
 
 ---
@@ -128,7 +128,7 @@ flowchart LR
 
 - **Node.js**：`>=22.13.0`（使用内置 `node:sqlite` 与 `path.posix.matchesGlob`，唯一运行时依赖为 `zod`）
 - **包管理器**：`pnpm`（推荐 `11.x`）
-- **Git**：`git` 命令行工具（`share` / `branch` 模式需要 `worktree` 支持）
+- **Git**：`git` 命令行工具（`bind` / `share` / `branch` 模式需要 `worktree` 支持）
 - **OpenAI Codex**：`codex` CLI（`>=0.171.0`）或支持 `codex app-server` v2 与 `thread/fork.attachToSource` 的 Codex Desktop App
 
 ---
@@ -183,11 +183,28 @@ codex-swarm doctor
 $swarm 先落地共享类型与契约文件，再按 inherit + owned_paths 一次性批量启动 core、api 和 ui 成员（如存在重叠改动则使用 share worktree）；集成完成后启动只读 verifier 进行对抗式评审并汇总验证结果。
 ```
 
+### 在总目录开聊，去子仓库开发
+
+例如，当前聊天在 `Projects/`，目标仓库是 `Projects/tools/sample/`。直接说：
+
+> $swarm 在 tools/sample 里实现刚审完的规格，保留审查记录，用独立集成树开发。
+
+协调者会在当前团队调用 `bind`，不用切换聊天目录。新建团队先用 `title` 初始化。下面两种调用**二选一**：
+
+| 目标 | 传给 `swarm` 的参数 |
+| --- | --- |
+| 从项目当前提交新建集成树 | `{"action":"bind","repo_path":"tools/sample"}` |
+| 复用已指定的同仓库独立工作树 | `{"action":"bind","repo_path":"tools/sample","worktree_path":".worktrees/sample"}` |
+
+新树位于聊天目录的 `.worktrees/` 下，不带入主树未提交的修改。`inherit` 成员直接在集成树工作，`share` 和 `branch` 从集成树当时的 `HEAD` 派生。协调者的 `merge` 和验收命令也在集成树执行。清理成员不会删除集成树。
+
+从只读审查转开发时，先收齐结论、结束已完成的审查成员，保留运行中的团队。用 `status.binding` 查看实际路径、分支和初始提交。详见[工作树绑定与排错](docs/shared-host.zh-CN.md#在当前聊天绑定集成树)。
+
 ### MCP 工具概览
 
 | 工具 | 可见角色 | 核心能力与参数 |
 | :--- | :--- | :--- |
-| `swarm` | 主控 & Worker | `status`、`models`、`add`（单人、`n`、`tasks` 或批量异构 `members` 含 `skills`）、`model`、`kill`（单人、批量 `names` 或 `all_workers`）、`title`（仅主控）、`channel`、`merge`（单人或批量 `names`） |
+| `swarm` | 主控 & Worker | `status`、`models`、`add`（单人、`n`、`tasks` 或批量异构 `members` 含 `skills`）、`model`、`kill`（单人、批量 `names` 或 `all_workers`）、`title`、`bind`（仅主控）、`channel`、`merge`（单人或批量 `names`） |
 | `post_message` | 主控 & Worker | 向 `main` 或 `#channel` 发帖，支持 `kind`（`contract`/`decision`/`discovery`/`question`/`review`/`blocker`/`done`）、`delivery`（默认 `queue`；`steer`/`interrupt` 仅限主控或上级）与结构化 `artifacts` |
 | `read_board` | 主控 & Worker | 增量拉取（`since`）、精确无截断读取（`seqs`）、按频道/类型筛选、`16 KB` 分页预算与成员游标状态（`status: true`） |
 | `swarm_wait` | 仅主控 | 基于 `since` 的事件驱动等待（`wait_until: "mention" \| "all_idle"`），每 30 秒推送进度心跳，遇到紧急阻塞或提问立即唤醒 |

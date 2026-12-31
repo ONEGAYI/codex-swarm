@@ -230,6 +230,7 @@ function createReadOnlyStoreOrchestrator(
       }));
       const status: SwarmStatusOutput = {
         swarm_id: swarm.swarmId,
+        ...(swarm.binding ? { binding: swarm.binding } : {}),
         title: swarm.title,
         board_url: getBoardUrl(swarm.swarmId),
         head_seq: swarm.headSeq,
@@ -886,7 +887,7 @@ export class SwarmWebServer {
     try {
       const rawBody = await readJsonBody(req);
       const input = parseSwarmToolInput(rawBody);
-      if (input.action === "add" || input.action === "merge") {
+      if (input.action === "add" || input.action === "merge" || input.action === "bind") {
         sendJson(res, 403, {
           error_code: "PERMISSION_DENIED",
           message: `Action "${input.action}" is disallowed from Web UI.`,
