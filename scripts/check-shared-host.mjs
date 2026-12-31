@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-host-"));
+const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "swarm-host-")));
 const repo = path.join(home, "repo");
 const entry = fileURLToPath(new URL("../dist/mcp-server.js", import.meta.url));
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CODEX_|OPENAI_)/i.test(k)));

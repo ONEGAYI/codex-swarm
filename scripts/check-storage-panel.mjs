@@ -10,7 +10,7 @@ import { SwarmStore } from "../dist/store/swarm-store.js";
 import { StorageLibraries } from "../dist/engine/storage-libraries.js";
 import { storageCall } from "../dist/mcp/storage.js";
 const { chromium } = createRequire(import.meta.url)("@playwright/test");
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-panel-test-"));
+const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "swarm-panel-test-")));
 const store = new SwarmStore(path.join(home, "state-v3.sqlite"));
 const historyTime = Date.now() - 3600000;
 let pauseRead;

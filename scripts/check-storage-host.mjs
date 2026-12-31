@@ -8,7 +8,7 @@ import * as zlib from "node:zlib";
 import { AppServerClient } from "../dist/protocol/app-server-client.js";
 import { SwarmStore } from "../dist/store/swarm-store.js";
 import { StorageLibraries } from "../dist/engine/storage-libraries.js";
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-storage-host-"));
+const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "swarm-storage-host-")));
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CODEX_|OPENAI_)/i.test(k)));
 env.CODEX_HOME = home;
 const host = new AppServerClient({ env, cwd: home, codexBin: process.argv[2] || "codex" });
