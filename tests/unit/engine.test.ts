@@ -334,7 +334,7 @@ class MockAppServerClient implements IAppServerClient {
     params?: unknown
   ): Promise<TResponse> {
     this.calls.push({ method, params });
-    if (method === "config/read") return { config: { mcp_servers: { swarm: {}, unused: {}, keep: {} }, plugins: { "counter@local": {} }, worker_mcp_allowlist: ["keep"] } } as TResponse;
+    if (method === "config/read") return { config: { windows: { sandbox: "mxc" }, mcp_servers: { swarm: {}, unused: {}, keep: {} }, plugins: { "counter@local": {} }, worker_mcp_allowlist: ["keep"] } } as TResponse;
     if (
       method === "thread/start" ||
       method === "thread/fork" ||
@@ -347,6 +347,7 @@ class MockAppServerClient implements IAppServerClient {
           : `thread-${this.threadSeq}`;
       return {
         thread: { id: threadId, attachedToThreadId: method === "thread/fork" ? (params as { threadId: string }).threadId : null },
+        runtimeWorkspaceRoots: (params as { runtimeWorkspaceRoots?: string[] }).runtimeWorkspaceRoots,
         model: (params as { model?: string })?.model ?? "gpt-6.2-sol"
       } as TResponse;
     }
@@ -621,6 +622,7 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
       auth,
       router,
       workspaces,
+      windowsSandbox: { mode: "mxc", probe: async () => {} },
       getDaemonBaseUrl: () => "http://127.0.0.1:4321",
       codexHome: path.join(tmpDir, "isolated-codex-home"),
       defaultModel: "gpt-6.2-sol",
@@ -1228,16 +1230,14 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
       expect(rec.lastDeliveredSeq).toBe(postBatchHead);
     }
 
-    // Headless worker config disables nested multi_agent & sets windows.sandbox on win32
+    // Use MXC for sandboxed workers without changing the requested policy.
     const workerForkCalls = appServer.calls.filter((c) => c.method === "thread/fork");
     expect(workerForkCalls).toHaveLength(3);
     for (const call of workerForkCalls) {
       const cfg = (call.params as { config?: Record<string, unknown> }).config ?? {};
       expect(cfg["features.multi_agent"]).toBe(false);
       expect(cfg["features.multi_agent_v2"]).toBe(false);
-      if (process.platform === "win32") {
-        expect(cfg["windows.sandbox"]).toBe("unelevated");
-      }
+      expect(cfg["windows.sandbox"]).toBe(process.platform === "win32" ? "mxc" : undefined);
     }
 
     // Intra-batch owned_paths conflict fails fast before spawning any member
@@ -1439,9 +1439,7 @@ describe("engine/LifecycleManager & DeterministicMonitor", () => {
     expect(wakeResumeParams.developerInstructions).not.toContain("verifier");
     expect(wakeResumeParams.config["features.multi_agent"]).toBe(false);
     expect(wakeResumeParams.config["features.multi_agent_v2"]).toBe(false);
-    if (process.platform === "win32") {
-      expect(wakeResumeParams.config["windows.sandbox"]).toBe("unelevated");
-    }
+    expect(wakeResumeParams.config["windows.sandbox"]).toBe(process.platform === "win32" ? "mxc" : undefined);
     expect(wakeResumeParams.config["mcp_servers.swarm.enabled"]).toBe(false);
     expect(wakeResumeParams.config).not.toHaveProperty(["mcp_servers.swarm.env"]);
 

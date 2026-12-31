@@ -11,11 +11,13 @@ const entries = fs.readdirSync(dist).filter((name) => name !== "plugin");
 const copy = (src, dest) =>
   fs.cpSync(path.join(root, src), path.join(out, dest), { recursive: true, dereference: true });
 copy("plugin", ".");
-// The plugin manifest transport has no env_vars. Resolve only local paths,
-// never inherit the build process's full environment into an installed plugin.
+// The manifest has no env_vars. Package only local paths and an explicit backend choice.
+const backend = process.env.CODEX_SWARM_WINDOWS_SANDBOX?.trim().toLowerCase();
+if (backend && !["mxc", "host"].includes(backend)) throw Error("CODEX_SWARM_WINDOWS_SANDBOX must be mxc or host");
 const configPath = path.join(out, "mcp.json");
 const manifest = JSON.parse(fs.readFileSync(configPath, "utf8"));
 manifest.mcpServers.swarm.env = {
+  ...(backend ? { CODEX_SWARM_WINDOWS_SANDBOX: backend } : {}),
   CODEX_SWARM_HOME: path.resolve(
     process.env.CODEX_SWARM_HOME || path.join(os.homedir(), ".codex-swarm"),
     "swarm-local"

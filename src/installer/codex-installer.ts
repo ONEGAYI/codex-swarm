@@ -90,7 +90,7 @@ function buildSwarmSectionLines(nodeExecPath: string, serverScriptPath: string):
     "[mcp_servers.swarm]",
     `command = ${formatTomlString(nodeExecPath)}`,
     `args = ["--no-warnings=ExperimentalWarning", ${formatTomlString(serverScriptPath)}]`,
-    `env_vars = ["CODEX_THREAD_ID", "CODEX_SWARM_HOME", "CODEX_SWARM_CODEX_BIN", "CODEX_SWARM_WORKER_MCP_ALLOWLIST", "CODEX_HOME", "CODEX_CLI_PATH", "CODEX_APP_SERVER_URL", "SYSTEMROOT", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA"]`,
+    `env_vars = ["CODEX_THREAD_ID", "CODEX_SWARM_HOME", "CODEX_SWARM_CODEX_BIN", "CODEX_SWARM_WINDOWS_SANDBOX", "CODEX_SWARM_WORKER_MCP_ALLOWLIST", "CODEX_HOME", "CODEX_CLI_PATH", "CODEX_APP_SERVER_URL", "SYSTEMROOT", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA"]`,
     "startup_timeout_sec = 30",
     "tool_timeout_sec = 3600"
   ];

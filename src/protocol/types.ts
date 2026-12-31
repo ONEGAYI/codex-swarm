@@ -40,6 +40,7 @@ export interface ConfigReadResponse {
     worker_mcp_allowlist?: string[];
     worker_keep_skill_descriptions?: boolean;
     shell_environment_policy?: { set?: Record<string, string> };
+    windows?: { sandbox?: string };
     model_reasoning_effort?: string | null;
     service_tier?: string | null;
   };

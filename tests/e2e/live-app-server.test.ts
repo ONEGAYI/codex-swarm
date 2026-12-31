@@ -755,7 +755,7 @@ describe("Tier 3 Live codex.exe app-server E2E (Task 13, 0 LLM tokens)", () => {
         "features.omit_skill_descriptions": true
       };
       if (process.platform === "win32") {
-        workerConfig["windows.sandbox"] = "unelevated";
+        workerConfig["windows.sandbox"] = "mxc";
       }
 
       const anchorStart = await client.server.appServer.request<{ thread: { id: string } }>(
@@ -980,7 +980,7 @@ describe("Tier 3 Live codex.exe app-server E2E (Task 13, 0 LLM tokens)", () => {
         "features.omit_skill_descriptions": true
       };
       if (process.platform === "win32") {
-        workerConfig["windows.sandbox"] = "unelevated";
+        workerConfig["windows.sandbox"] = "mxc";
       }
 
       const started = await client.server.appServer.request<{ thread: { id: string } }>(

@@ -61,7 +61,11 @@ Wait for `status:"bound"` before `add`. Compare `status.binding` and the coordin
 3. **`workspace: "branch"` (standalone clone)**: use `git clone --no-hardlinks` only when build caches or Git index ops need separate repo roots. Both isolated modes start from the integration tree's current committed `HEAD`, not uncommitted materials. Verify necessary inputs before fan-out. Commit shared inputs and verified worker changes on their respective branches only when authorized.
 4. **Read-only reviewers**: names matching `verifier`, `reviewer`, `auditor`, `scout`, `inspector`, or `attacker` (including `-2`/`_api` suffixes) default to `workspace: "inherit"` and `sandbox: "read-only"`, and automatically receive the Adversarial Verifier Protocol in their initial assignment. If build or browser commands need temp writes, pass `sandbox: "workspace-write"` (or `"danger-full-access"` in headless CLI environments where required) and instruct the worker not to edit repo source files.
 
-On Windows, moving files out of private temporary directories can preserve sandbox-only access. For non-sensitive outputs, create an exclusive temporary file in the destination directory (e.g. `tempfile.mkstemp(dir=target.parent)`), write, verify, close and atomically replace the output. Keep private materials private.
+**Windows workers**: Local sandboxed workers request MXC on fork and resume. Check `added[].windows_sandbox_request` alongside `sandbox`: MXC changes process isolation, not write authority. Keep a dev server and its tests in the same foreground command; its children stop when the command exits. On `windows_sandbox_preflight`, report the host compatibility problem. Never change the user's backend, broaden `owned_paths` or switch to full access to get past a failure. For `owned_paths_preflight`, check the actual directory and runtime root support.
+
+If an Oracle `javapath` launcher hangs, use the project's configured JDK executable directly rather than changing the global PATH. Never initialize the legacy elevated sandbox in a temporary Codex home as a compatibility test.
+
+For non-sensitive outputs, create an exclusive temporary file in the destination directory (e.g. `tempfile.mkstemp(dir=target.parent)`), write, verify, close and atomically replace the output. Moving files out of private directories can retain restrictive permissions. Keep private materials private.
 
 ## 4. Turn-0 Startup & Balanced `3–4` Author Team Sizing
 

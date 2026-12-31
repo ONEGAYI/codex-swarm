@@ -46,6 +46,7 @@ import { RosterManager } from "./roster-manager.js";
 import { TurnDriver } from "./turn-driver.js";
 import { WakeupScheduler } from "./wakeup-scheduler.js";
 import { WorkerTransport } from "./worker-transport.js";
+import type { WindowsSandbox } from "./windows-sandbox.js";
 import { WorkspaceOps } from "./workspace-ops.js";
 
 export { extractPathsFromUnifiedDiff } from "./workspace-ops.js";
@@ -64,6 +65,7 @@ export interface LifecycleManagerDeps {
   auth: IAuthTokenService;
   router: IMentionRouter;
   workspaces: IWorkspaceManager;
+  windowsSandbox?: WindowsSandbox;
   getDaemonBaseUrl: () => string;
   onSwarmActivated?: (swarmId: string) => void;
   getOwnedSwarmIds?: () => ReadonlySet<string>;
@@ -110,8 +112,8 @@ export class LifecycleManager implements ILifecycleManager {
     this.workspaceOps = new WorkspaceOps(this.store, deps.workspaces, async (swarmId, text) => {
       await this.postSystemMessage(swarmId, text);
     });
-    this.workerTransport = new WorkerTransport(deps.appServer, this.store, (swarm) =>
-      this.roster.resolveCoordinatorThreadId(swarm)
+    this.workerTransport = new WorkerTransport(
+      deps.appServer, this.store, swarm => this.roster.resolveCoordinatorThreadId(swarm), deps.windowsSandbox
     );
     this.wakeups = new WakeupScheduler(
       this.store,

@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ONEGAYI/codex-swarm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-v0.10.1-0F766E.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.11.0-0F766E.svg)](./CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](https://nodejs.org/)
 [![Codex](https://img.shields.io/badge/OpenAI%20Codex-%3E%3D0.171.0-111827.svg)](https://github.com/openai/codex)
 
@@ -115,7 +115,8 @@ flowchart LR
   - `workspace: "inherit"` + `owned_paths`：添加成员时检测 glob 租约重叠（`OWNED_PATHS_CONFLICT`），收窄沙箱 `writableRoots`，并在每轮结束后审计 `fileChange` 与工作区 diff。
   - `workspace: "share"`：在 `~/.codex-swarm/worktrees/` 下创建独立 Git worktree，并自动为已被 Git 忽略的 `node_modules`、`.venv`、`venv` 创建目录联接（Windows Junction / POSIX Symlink）。
   - `workspace: "branch"`：使用 `git clone --no-hardlinks` 创建完全独立的 Git 仓库副本。
-  - **Windows 启动检查**：分配目录请用 `scratch/pilot/**`，不要写成 `scratch/pilot*`。派生或恢复可写线程前，宿主会补建目录，并通过系统 Windows PowerShell 分别检查沙箱刷新权限和文件创建权限。Swarm 保留已有成果，不改权限。创建新工作空间不会覆盖同名工作树或分支。
+  - **Windows MXC**：本机受沙箱约束的成员默认请求原生进程隔离，避免用另一个 Windows 账号生成产物。`read-only` 和 `workspace-write` 仍按原分工执行。启动检查失败会返回 `windows_sandbox_preflight`，不自动降低隔离。开发服务与测试请放在同一条前台命令里，详见[兼容性和验证方法](docs/shared-host.zh-CN.md#windows-成员默认使用-mxc)。
+  - **Windows 启动检查**：分配目录请用 `scratch/pilot/**`，不要写成 `scratch/pilot*`。派生或恢复可写线程时，宿主补建目录、检查权限并核对线程实际返回的工作区根目录。Swarm 保留已有成果，不改权限。
   - **Windows 交接检查**：`share`、`branch` 成员报完成前，宿主检查工作区的删除权限，包括 Git 忽略的构建产物。团队收尾前再查仍在册的独立工作区。若返回 `workspace_handoff`，本次 `done` 没有发出，团队仍可工作。等成员空闲或按[交接受阻时的处理步骤](docs/shared-host.zh-CN.md#交接受阻时怎么办)修复后重试。
   - **共享工作区归因**：只根据线程成功完成的文件变更点名报告越界。仅凭 Git 或 diff 无法判断作者的变更，改为团队核对提示。
 - **批量原语与对抗式验收**：支持批量 `add{members}`、批量门禁 `merge{names, acceptance_cmd}`（冲突或验收失败时自动原子回滚至 `preBatchHead`）以及批量 `kill{names | all_workers}`。名为 `verifier`、`reviewer`、`auditor`、`scout`、`inspector`、`attacker` 的成员默认以 `sandbox: "read-only"` 启动，并自动注入对抗式验证协议。
@@ -256,6 +257,7 @@ codex-swarm clean <swarmId> [--force]    清理挂载的 Worker 会话、工作�
 | :--- | :--- |
 | `CODEX_SWARM_HOME` | 覆盖运行时状态目录（默认为 `~/.codex-swarm`）。 |
 | `CODEX_SWARM_CODEX_BIN` | 显式指定原生 `codex` / `codex.exe` 可执行文件路径。 |
+| `CODEX_SWARM_WINDOWS_SANDBOX` | 本机 Windows 成员默认用 `mxc`，选 `host` 沿用宿主策略。本地市场版需在打包时指定，随后重新安装插件。 |
 | `CODEX_APP_SERVER_URL` | 可选 `ws://` 地址，用于复用外部 `codex app-server --listen ws://...` 服务。 |
 | `CODEX_HOME` | 覆盖 Codex 配置目录（默认为 `~/.codex`）。 |
 | `CODEX_SWARM_WORKER_MCP_ALLOWLIST` | 以逗号分隔的 Worker MCP 服务/插件白名单（设为空字符串可禁用继承的可选服务）。 |

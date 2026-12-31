@@ -4,6 +4,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as permissions from "../../src/engine/windows-directory-access.js";
+import { workerSandbox } from "../../src/engine/windows-sandbox.js";
 import { AuthTokenService } from "../../src/engine/auth-tokens.js";
 import { LifecycleManager } from "../../src/engine/lifecycle-manager.js";
 import { MentionRouter } from "../../src/engine/mention-router.js";
@@ -27,6 +28,8 @@ import { canonicalizePath, deriveOwnedWritableRoots, hasPathTraversal } from "..
 import { SwarmStore } from "../../src/store/swarm-store.js";
 
 class MockAppServer implements IAppServerClient {
+  public sandboxBackend = "mxc";
+  public reportedRoots?: string[] | null;
   public shellPolicy?: { set?: Record<string, string> };
   public readonly calls: Array<{ method: string; params: unknown }> = [];
   public readonly threads: Array<{ id: string; cwd: string; source: string; turns?: unknown[] }> = [];
@@ -55,7 +58,7 @@ class MockAppServer implements IAppServerClient {
     const p = (params ?? {}) as Record<string, unknown>;
 
     if (method === "config/read") {
-      return { config: { mcp_servers: { swarm: {} }, plugins: {}, shell_environment_policy: this.shellPolicy } } as TResponse;
+      return { config: { windows: { sandbox: this.sandboxBackend }, mcp_servers: { swarm: {} }, plugins: {}, shell_environment_policy: this.shellPolicy } } as TResponse;
     }
     if (method === "model/list") {
       return { data: [{ id: "gpt-5.4", isDefault: true }] } as TResponse;
@@ -89,8 +92,12 @@ class MockAppServer implements IAppServerClient {
       }
       this.threadSeq += 1;
       return {
+        runtimeWorkspaceRoots: this.reportedRoots === undefined ? p.runtimeWorkspaceRoots : this.reportedRoots,
         thread: { id: `worker-thread-${this.threadSeq}`, attachedToThreadId: src }
       } as TResponse;
+    }
+    if (method === "thread/resume") {
+      return { runtimeWorkspaceRoots: this.reportedRoots === undefined ? p.runtimeWorkspaceRoots : this.reportedRoots } as TResponse;
     }
     if (method === "turn/start") {
       this.turnSeq += 1;
@@ -202,6 +209,134 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  describe.runIf(process.platform === "win32")("Windows sandbox selection", () => {
+    it("probes only the local default and rejects unknown overrides", () => {
+      expect(workerSandbox({}, repoDir, false)).toMatchObject({mode:"mxc", probe:expect.any(Function)});
+      expect(workerSandbox({CODEX_SWARM_WINDOWS_SANDBOX:"host"}, repoDir, false)).toEqual({mode:"host"});
+      expect(workerSandbox({}, repoDir, true)).toEqual({mode:"host"});
+      expect(() => workerSandbox({CODEX_SWARM_WINDOWS_SANDBOX:"bad"}, repoDir, false))
+        .toThrow(/CODEX_SWARM_WINDOWS_SANDBOX/);
+    });
+
+    async function setup(mode: "mxc" | "host", probe: () => Promise<void>) {
+      await manager.shutdown();
+      manager = new LifecycleManager({
+        store, appServer, workspaces, auth: new AuthTokenService(), router: new MentionRouter(store),
+        swarmHome: tmpDir, batchTurnStaggerMs: 0, getDaemonBaseUrl: () => "",
+        windowsSandbox: mode === "mxc" ? { mode, probe } : { mode },
+        transientRetryDelayMs: 5, wakeupDebounceMs: 5
+      });
+    }
+
+    it("blocks dispatch if the app-server still selects a legacy backend even when the CLI supports MXC", async () => {
+      const probe = vi.fn(async () => {});
+      await setup("mxc", probe);
+      appServer.sandboxBackend = "elevated";
+      const prepare = vi.spyOn(workspaces, "prepareWorkspace");
+      await expect(manager.handleSwarmTool(coordCaller, {action:"add", workspace:"share", name:"dev", brief:"Build"}))
+        .rejects.toMatchObject({code:"PERMISSION_DENIED", details:{stage:"windows_sandbox_preflight", observed:"elevated"}});
+      expect(prepare).not.toHaveBeenCalled();
+      expect(appServer.calls.some(c => c.method === "thread/fork" || c.method === "turn/start")).toBe(false);
+    });
+
+    it("stops before workspace creation on MXC failure, then retries and shares the successful probe", async () => {
+      const probe = vi.fn(async () => {}).mockRejectedValueOnce(new Error("unsupported"));
+      const prepare = vi.spyOn(workspaces, "prepareWorkspace");
+      await setup("mxc", probe);
+      const add = (name: string) => manager.handleSwarmTool(coordCaller, {
+        action: "add", name, n: 2, workspace: "share", brief: "Build"
+      });
+      await expect(add("builder")).rejects.toMatchObject({
+        code: "PERMISSION_DENIED", details: { stage: "windows_sandbox_preflight" }
+      });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(appServer.calls.some(c => ["thread/start", "thread/fork", "turn/start"].includes(c.method))).toBe(false);
+      const team = await add("builder");
+      if (!("added" in team)) throw Error("expected workers");
+      expect(team.added.map(m => m.windows_sandbox_request)).toEqual(["mxc", "mxc"]);
+      const turn = appServer.calls.find(c => c.method === "turn/start")!.params;
+      expect(JSON.stringify(turn)).toMatch(/MXC.*foreground/);
+      await add("more");
+      expect(probe).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps explicit host policy on fork and resume and never forces unelevated", async () => {
+      const probe = vi.fn(async () => {});
+      await setup("host", probe);
+      const team = await manager.handleSwarmTool(coordCaller, { action: "add", name: "dev", brief: "Build" });
+      if (!("added" in team)) throw Error("expected worker");
+      expect(team.added[0]).toMatchObject({sandbox: "workspace-write", windows_sandbox_request: "host"});
+      expect(JSON.stringify(appServer.calls.find(c => c.method === "turn/start")!.params)).not.toMatch(/MXC/);
+      store.updateMemberRuntime(team.swarm_id, "dev#1", { runState: "stopped", activeTurnId: null });
+      await manager.handleSwarmTool(coordCaller, {action:"model", name:"dev", model:"gpt-5.4-mini"});
+      expect(probe).not.toHaveBeenCalled();
+      const starts = appServer.calls.filter(c => ["thread/start","thread/fork","thread/resume"].includes(c.method));
+      expect(starts.map(c => c.method)).toContain("thread/resume");
+      for (const { params } of starts) {
+        expect((params as {config: Record<string,unknown>}).config["windows.sandbox"]).toBeUndefined();
+      }
+    });
+
+    it("does not apply MXC to an explicit full access worker", async () => {
+      const probe = vi.fn(async () => {});
+      await setup("mxc", probe);
+      await manager.handleSwarmTool(coordCaller, {action:"add", name:"dev", brief:"Build", sandbox:"danger-full-access"});
+      expect(probe).not.toHaveBeenCalled();
+      const fork = appServer.calls.find(c => c.method === "thread/fork")!.params as {config: Record<string,unknown>};
+      expect(fork.config["windows.sandbox"]).toBeUndefined();
+    });
+
+    it("stops a transient retry after a lease mismatch and revalidates on the next wake", async () => {
+      await setup("mxc", async () => {});
+      vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([]);
+      const team = await manager.handleSwarmTool(coordCaller, {
+        action:"add", name:"dev", brief:"Build", owned_paths:["src/sub/**"]
+      });
+      if (!("added" in team)) throw Error("expected worker");
+      const member = () => store.getActiveMemberByName(team.swarm_id, "dev")!;
+      const id = member().threadId;
+      appServer.delayRpcMethod.set("turn/start", async () => {
+        appServer.delayRpcMethod.delete("turn/start");
+        throw Error("thread not found");
+      });
+      appServer.reportedRoots = [repoDir];
+      appServer.emit({method:"turn/completed", params:{threadId:id, turn:{
+        id:member().activeTurnId, status:"failed", error:{
+          message:"exceeded retry limit, last status: 429 Too Many Requests",
+          codexErrorInfo:{response_too_many_failed_attempts:{http_status_code:429}}
+        }
+      }}});
+      await vi.waitFor(() => expect(member().runState).toBe("stopped"));
+      expect(appServer.calls.some(c => c.method === "thread/unsubscribe" &&
+        (c.params as {threadId: string}).threadId === id)).toBe(true);
+      appServer.reportedRoots = undefined;
+      await manager.handlePostMessage(coordCaller, {kind:"question",text:"@dev Retry"});
+      await vi.waitFor(() => expect(member().activeTurnId).not.toBeNull());
+      expect(appServer.calls.filter(c => c.method === "thread/resume")).toHaveLength(2);
+      expect(member().threadId).toBe(id);
+    });
+
+    it("rejects an expanded or missing runtime root before a leased worker can start or resume", async () => {
+      vi.spyOn(permissions, "probeDirectoryAccess").mockResolvedValue([]);
+      const request = { action: "add", name: "dev", brief: "Scoped", owned_paths: ["src/sub/**"] } as const;
+      const add = () => manager.handleSwarmTool(coordCaller, {...request, owned_paths: [...request.owned_paths]});
+      appServer.reportedRoots = [repoDir];
+      await expect(add()).rejects.toMatchObject({ code: "PERMISSION_DENIED", details: { stage: "owned_paths_preflight" } });
+      expect(appServer.calls.some(c => c.method === "turn/start")).toBe(false);
+      appServer.reportedRoots = undefined;
+      const team = await add();
+      if (!("added" in team)) throw Error("expected worker");
+      const worker = store.getActiveMemberByName(team.swarm_id, "dev")!;
+      store.updateMemberRuntime(team.swarm_id, worker.instanceId, {
+        runState: "stopped", activeTurnId: null, lastErrorCode: "usageLimitExceeded"
+      });
+      appServer.reportedRoots = null;
+      await expect(manager.handleSwarmTool(coordCaller, {action:"model", name:"dev", model:"gpt-5.4-mini"}))
+        .rejects.toMatchObject({ code: "PERMISSION_DENIED", details: { stage: "owned_paths_preflight" } });
+      expect(appServer.calls.filter(c => c.method === "turn/start")).toHaveLength(1);
+    });
+  });
+
   describe("Windows JVM performance directory prevention", () => {
     const key = "shell_environment_policy.set.JAVA_TOOL_OPTIONS";
     const commands = (method: string) => appServer.calls.filter(c => c.method === method)
@@ -301,6 +436,12 @@ describe("v0.5.2 transport, sandbox, roster, workspace-ops & protocol fixes", ()
       });
       await transport.resume(team, member);
       expect(existedAtResume).toBe(true);
+      for (const method of ["thread/fork", "thread/resume"]) {
+        expect(appServer.calls.find(c => c.method === method)?.params).toMatchObject({
+          cwd: repoDir, sandbox: "workspace-write", approvalPolicy: "never",
+          runtimeWorkspaceRoots: [dir, path.join(repoDir, "output/docs"), path.join(repoDir, "src/sub")]
+        });
+      }
       fs.rmdirSync(dir);
       fs.writeFileSync(dir, "existing artifact");
       await expect(transport.resume(team, member)).rejects.toMatchObject({
