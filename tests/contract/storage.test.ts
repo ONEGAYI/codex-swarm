@@ -21,7 +21,7 @@ afterEach(() => {
   for (const f of cleanups.splice(0).reverse()) f();
 });
 async function setup(mode: "branch" | "share" | "inherit" = "branch") {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-storage-"));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "swarm-storage-")));
   const repo = path.join(home, "project");
   const store = new SwarmStore(path.join(home, "state-v3.sqlite"));
   cleanups.push(() => {

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import fs from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { anyPathWithinRoot, isPathWithinRoots } from "../shared/paths.js";
+import { anyPathWithinRoot, canonicalizePath, isPathWithinRoots } from "../shared/paths.js";
 import type { SwarmStore } from "../store/swarm-store.js";
 import type { IAppServerClient, MemberRecord, SwarmRecord } from "../shared/contracts.js";
 import { CLEANUP_PREVIEW_TTL_MS, getSwarmPaths } from "../shared/constants.js";
@@ -106,6 +106,7 @@ export class StorageManager {
       write?: () => SwarmStore;
     } = {}
   ) {
+    this.home = canonicalizePath(home);
     this.archive = new ArchiveReview(store, deps.owned, (id) => this.readIdle(id));
     this.repair = new HistoryRepair(
       store,

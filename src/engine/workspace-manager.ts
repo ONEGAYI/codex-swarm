@@ -145,7 +145,7 @@ export class WorkspaceManager implements IWorkspaceManager {
 
   public constructor(options: WorkspaceManagerOptions) {
     this.store = options.store;
-    this.paths = getSwarmPaths(options.swarmHome ?? resolveSwarmHome());
+    this.paths = getSwarmPaths(canonicalizePath(options.swarmHome ?? resolveSwarmHome()));
     this.gitBin = options.gitBin ?? resolveDefaultGitBin();
     this.pwshBin = options.pwshBin ?? resolveDefaultPwshBin();
     this.acceptanceTimeoutMs = options.acceptanceTimeoutMs ?? ACCEPTANCE_CMD_TIMEOUT_MS;

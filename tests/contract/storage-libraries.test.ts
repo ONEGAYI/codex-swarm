@@ -17,7 +17,7 @@ afterEach(() => {
   for (const f of cleanup.splice(0).reverse()) f();
 });
 async function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "test-libraries-"));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "test-libraries-")));
   const home = path.join(root, "swarm-local");
   const oldDb = path.join(root, "state-v3.sqlite");
   const old = new SwarmStore(oldDb),

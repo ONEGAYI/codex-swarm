@@ -239,18 +239,21 @@ export function deriveOwnedWritableRoots(
   workspacePath: string,
   ownedPaths: readonly string[]
 ): string[] | null {
+  // Resolve the trusted root before appending a missing child. A realpath of
+  // that child cannot expand an 8.3 prefix (or /var -> /private/var) yet.
+  const workspace = canonicalizePath(workspacePath);
   const roots = new Set<string>();
   for (const raw of ownedPaths) {
     if (hasPathTraversal(raw)) return null;
     const { dirs, literal } = ownedDirectoryPlan(raw);
-    let dir = path.resolve(workspacePath, ...dirs);
+    let dir = path.resolve(workspace, ...dirs);
     if (literal) {
       const leaf = path.join(dir, literal);
-      if (!isPathWithinRoots(leaf, [workspacePath])) return null;
+      if (!isPathWithinRoots(leaf, [workspace])) return null;
       if (fs.statSync(leaf, { throwIfNoEntry: false })?.isDirectory()) dir = leaf;
     }
-    if (!isPathWithinRoots(dir, [workspacePath]) ||
-        normalizeForComparison(dir) === normalizeForComparison(workspacePath)) return null;
+    if (!isPathWithinRoots(dir, [workspace]) ||
+        normalizeForComparison(dir) === normalizeForComparison(workspace)) return null;
     roots.add(dir);
   }
   return roots.size ? [...roots] : null;
