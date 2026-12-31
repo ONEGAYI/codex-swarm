@@ -47,7 +47,9 @@ src/
 │   ├── storage-workspace.ts         # Managed directory, Git and removal checks
 │   ├── turn-driver.ts              # Turn execution, streaming deltas/diffs, compaction/quota handling
 │   ├── wakeup-scheduler.ts         # Micro-batched debounced mention wakeups & coordinator wait notifications
-│   ├── windows-directory-access.ts # Windows-only read-only check for READ_CONTROL and WRITE_DAC
+│   ├── windows-access.cs           # Win32 handle checks, precompiled once per Windows build
+│   ├── windows-access.ts           # Short-lived readers with independent lease and removal queues
+│   ├── windows-directory-access.ts # Per-directory WRITE_DAC and FILE_ADD_FILE results
 │   ├── windows-sandbox.ts          # Local Windows worker backend selection and managed MXC startup probe
 │   ├── worker-transport.ts         # Codex thread/fork/resume config, sandbox policy, & Adversarial Verifier prompt
 │   ├── workspace-manager.ts        # integration checkout binding, inherit leases, share worktrees + dependency junctions, branch clones, batch merge
@@ -86,7 +88,9 @@ src/
   - Passing `skills: [...]` resolves installed skill metadata via `skills/list` and attaches native `SkillUserInput` items on the initial turn.
 - **Parking & Resumption**: Workers do not call `swarm_wait`. When a worker finishes its turn, it transitions to `waiting` (`RUNNING` phase, zero token burn) and wakes via `turn/start` on the next `@mention`. If a worker was evicted/stopped (`thread/unsubscribe`), the next wakeup calls `thread/resume` and re-injects sandbox, `cwd`, and `developerInstructions`.
 
-The shared path planner keeps explicit directory markers when storing leases. For Windows `workspace-write` workers with leases, the host prepares the directories and probes the effective sandbox roots before fork/resume. Node's write-access check cannot establish DACL access, so the Windows adapter uses system Windows PowerShell to open and close a directory handle with the access mask required by sandbox setup. It never writes an ACL. The transport verifies directory identity again before sending the policy. A failed preflight retains the worker generation and its workspace for inspection.
+The shared path planner keeps explicit directory markers when storing leases. Before a Windows `workspace-write` worker starts or resumes, the host prepares its directories and checks the effective roots with Win32 handles. It never writes an ACL. The transport verifies directory identity again before sending the policy. A failed preflight retains the worker generation and its workspace for inspection.
+
+Windows builds compile the read-only helper once with the system .NET Framework compiler. Builds made elsewhere include the same C# source for Windows PowerShell. Each operation has a separate queue: concurrent requests share a short-lived reader, not permission results. The reader checks fresh handles for every request and exits after idle or EOF. Startup or protocol failure rejects the queued batch; a later call can open a fresh reader. The per-request limits remain 15 seconds for a lease and 30 seconds for a removal scan.
 
 ---
 
@@ -135,7 +139,7 @@ An active team must retire its workers before binding. With an explicit `resume_
 
 `add` and `merge` re-read the binding under the same lock and check Git registration and exclusive branch ownership. The branch may advance. Direct worker forks inherit the integration path; isolated checkouts start at its current `HEAD`. Coordinator merges, acceptance and rollback use this target. Worker cleanup only owns the managed worker directories and branch namespace, not the project’s integration worktree. For bound teams, registration and lock checks use the primary repository even when the integration directory has moved. If the registration cannot be verified, retain the worker checkout.
 
-On Windows, independent workers use `-XX:+PerfDisableSharedMem` at fork and resume unless the host or shell policy already configures JVM options. This avoids sandbox-owned HotSpot performance directories without modifying the global environment. A short-lived Windows PowerShell reader checks DELETE access via OPEN_EXISTING, never sets a deletion disposition, and skips reparse point traversal. Only workspace-only previews may omit blocked workspaces; full cleanup must retain the registry if any workspace is blocked. A rejected Git removal does not authorize recursive filesystem fallback.
+On Windows, independent workers use `-XX:+PerfDisableSharedMem` at fork and resume unless the host or shell policy already configures JVM options. This avoids sandbox-owned HotSpot performance directories without modifying the global environment. The removal reader checks DELETE access via OPEN_EXISTING, never sets a deletion disposition, and skips reparse point traversal. Only workspace-only previews may omit blocked workspaces; full cleanup must retain the registry if any workspace is blocked. A rejected Git removal does not authorize recursive filesystem fallback.
 
 On Windows the host runs the same read-only probe on the managed checkout before a `share` or `branch` worker posts `done`, and again on each remaining checkout (including retained failed starts) before an unaddressed coordinator `done`. The roster lock covers routing, validation and publication. Closeout requires an idle window: a pending wake or a worker change during the scan invalidates the result. A failed `workspace_handoff` does not append a message, resolve alerts or stop threads. Queued `add` and `model` requests recheck team status under that lock. An earlier handoff does not replace the removal check at deletion time.
 

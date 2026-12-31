@@ -114,11 +114,14 @@ export async function prepareOwnedDirectories(
   };
   const dirs = resolve();
   const ids = dirs.map((dir) => directoryId(workspace, dir));
-  const failures = await probeDirectoryAccess(dirs).catch(() => {
-    throw new OwnedDirectoryError(
-      dirs.join(", "),
-      "Windows ACL preflight could not run. Check SystemRoot and Windows PowerShell availability."
-    );
+  const failures = await probeDirectoryAccess(dirs).catch((error: Error & {
+    backend?: string; phase?: string; code?: string; elapsedMs?: number;
+  }) => {
+    const {backend, phase = "startup", code = "UNKNOWN", elapsedMs} = error;
+    const failed = new OwnedDirectoryError(dirs.join(", "),
+      `Windows ACL probe failed (${backend ?? "host"}, ${phase}, ${code}). Check the probe before retrying.`);
+    failed.details.probe = {backend, phase, code, elapsedMs};
+    throw failed;
   });
   if (failures.length) {
     const denied = failures.map(({ index, access, error }) => ({

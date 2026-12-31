@@ -7,6 +7,7 @@ Thanks for your interest in contributing to `codex-swarm`!
 - **Node.js** `>=22.13.0` (built-in `node:sqlite` and `path.posix.matchesGlob`)
 - **pnpm** `11.x`
 - **Git** (`worktree` support)
+- **Windows builds**: .NET Framework 4.8 with the system C# compiler. Build before running the Windows native probe tests.
 - **OpenAI Codex** (`>=0.171.0`) for local Tier 3 E2E and protocol drift checks
 
 ## Local Setup

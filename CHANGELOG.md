@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### 性能
 
+- Windows 版在构建时预编译只读权限检查组件，批量派工不再为每名成员重复启动 PowerShell 和编译探针。启动超时与文件拒绝访问分别报告。
 - 大批量子会话和完整清理在本机按团队分组并行，面板同步显示每个处理中的团队与当前目标。保留逐项核验、团队内删除顺序和失败后的登记。
 
 ### 修复

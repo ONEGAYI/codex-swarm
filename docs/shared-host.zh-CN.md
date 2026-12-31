@@ -43,7 +43,9 @@ MXC 本身不需要管理员批准的沙箱安装。旧的 `elevated` 后端可�
 
 ## Windows：让宿主先准备 Worker 写入目录
 
-在 `workspace-write` 下，给成员指定明确的仓库相对路径，例如 `owned_paths: ["scratch/pilot/**"]`。派生或恢复线程前，Swarm 宿主会先创建缺少的目录，再通过系统 Windows PowerShell 检查能否按 Codex 沙箱的要求打开目录（`READ_CONTROL | WRITE_DAC`）。检查只打开并关闭句柄，不修改权限。指定单个文件时只预建其父目录，不会把文件名或通配符前缀建成目录。只读成员不触发预建。
+在 `workspace-write` 下，给成员指定明确的仓库相对路径，例如 `owned_paths: ["scratch/pilot/**"]`。派生或恢复线程前，Swarm 宿主会先创建缺少的目录，再检查能否按 Codex 沙箱的要求打开目录（`READ_CONTROL | WRITE_DAC`）。检查只打开并关闭句柄，不修改权限。指定单个文件时只预建其父目录，不会把文件名或通配符前缀建成目录。只读成员不触发预建。
+
+Windows 本机构建时会用系统 .NET Framework 4.8 编译只读组件 `swarm-access.exe`。并发派工共用一个短时进程，每次重新检查，不缓存权限。若 `details.probe` 中出现 `startup` 和 `ETIMEDOUT`，说明组件未按时启动，不代表目录拒绝访问。先检查组件和运行环境，不要修改 ACL。
 
 预检还会单独检查目标目录能否创建文件（`FILE_ADD_FILE`）。即使同一成员还负责仓库根目录的文件，检查也覆盖明确指定的子目录。若某些目录拒绝访问，错误详情会列出每个路径、操作和 Windows 错误码。
 
